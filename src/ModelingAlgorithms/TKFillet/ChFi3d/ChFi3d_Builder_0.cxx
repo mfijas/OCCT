@@ -22,6 +22,7 @@
 
 #include <AppParCurves_MultiBSpCurve.hxx>
 #include <Approx_SameParameter.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
 #include <BRepTopAdaptor_HVertex.hxx>
@@ -4796,6 +4797,153 @@ static bool GoodExt(const occ::handle<Geom_Curve>& C,
   return true;
 }
 
+//=======================================================================
+// function : ChFi3d_MaxCurvature
+// purpose  : Largest curvature of theCurve, sampled in each knot span on
+//            the knot spans from theFirstKnot to theLastKnot (indices,
+//            clamped), each sampled from inside so as to see both sides of
+//            each knot. Used to tell whether a knot removal has made the
+//            curve fold on itself.
+//=======================================================================
+static double ChFi3d_MaxCurvature(const occ::handle<Geom_BSplineCurve>& theCurve,
+                                  const int                             theFirstKnot,
+                                  const int                             theLastKnot)
+{
+  const int    aNbSamples = 200;
+  const int    aK0        = std::max(theFirstKnot, theCurve->FirstUKnotIndex());
+  const int    aK1        = std::min(theLastKnot, theCurve->LastUKnotIndex());
+  double       aMax       = 0.;
+  gp_Pnt       aP;
+  gp_Vec       aD1, aD2;
+  for (int k = aK0; k < aK1; ++k)
+  {
+    const double a = theCurve->Knot(k), b = theCurve->Knot(k + 1);
+    for (int i = 0; i < aNbSamples; ++i)
+    {
+      theCurve->D2(a + (b - a) * (i + 0.5) / aNbSamples, aP, aD1, aD2);
+      const double aV = aD1.Magnitude();
+      if (aV <= gp::Resolution())
+      {
+        return Precision::Infinite();
+      }
+      aMax = std::max(aMax, aD1.Crossed(aD2).Magnitude() / (aV * aV * aV));
+    }
+  }
+  return aMax;
+}
+
+//=======================================================================
+// function : ChFi3d_RemoveKnot
+// purpose  : BSpline->RemoveKnot(theIndex, theMult, theTol), except that,
+//            when theIsChecked, the removal is undone if the curve is
+//            smooth (tangent continuous) at the knot and the removal makes
+//            the curvature near it more than 10 times its largest value.
+//            Removing a knot to make a curve C2 in its parameter, where the
+//            parametric speed changes fast (as where intersection edges
+//            meet), can only be done by folding the curve into a near cusp
+//            (seen: curvature 1e5 on a curve of curvature 0.4 at most,
+//            within 1 micron of it); smoothing a real tangent kink, which
+//            the walking cannot follow, is kept.
+//=======================================================================
+static void ChFi3d_RemoveKnot(occ::handle<Geom_BSplineCurve>& theCurve,
+                              const int                       theIndex,
+                              const int                       theMult,
+                              const double                    theTol,
+                              const bool                      theIsChecked)
+{
+  if (!theIsChecked)
+  {
+    theCurve->RemoveKnot(theIndex, theMult, theTol);
+    return;
+  }
+  // The poles a removal moves are within degree spans of the knot.
+  const int    aDeg  = theCurve->Degree();
+  const int    aK0   = theIndex - aDeg - 1;
+  const int    aK1   = theIndex + aDeg + 1;
+  const double aU    = theCurve->Knot(theIndex);
+  const double aEps  = 1.e-9 * std::max(1., std::abs(aU));
+  bool         isKink = false;
+  if (theIndex > theCurve->FirstUKnotIndex() || theCurve->IsPeriodic())
+  {
+    gp_Pnt aP;
+    gp_Vec aLeft, aRight;
+    theCurve->D1(aU - aEps, aP, aLeft);
+    theCurve->D1(aU + aEps, aP, aRight);
+    isKink = aLeft.Magnitude() > gp::Resolution() && aRight.Magnitude() > gp::Resolution()
+             && aLeft.Angle(aRight) > 1.e-3;
+  }
+  occ::handle<Geom_BSplineCurve> aCopy = occ::down_cast<Geom_BSplineCurve>(theCurve->Copy());
+  if (!aCopy->RemoveKnot(theIndex, theMult, theTol))
+  {
+    return;
+  }
+  if (!isKink)
+  {
+    const double aBefore = ChFi3d_MaxCurvature(theCurve, aK0, aK1);
+    const double aAfter  = ChFi3d_MaxCurvature(aCopy, aK0, aK1);
+    if (aAfter > 10. * aBefore)
+    {
+      return;
+    }
+  }
+  theCurve = aCopy;
+}
+
+//=======================================================================
+// function : ChFi3d_IsFarFromLength
+// purpose  : The parameter of an elspine has to follow the abscissa of the
+//            spine: PerformElSpine maps the knots of the concatenated edge
+//            curves linearly onto the spine's abscissa range, so the guide
+//            point at W is only near the spine point at abscissa W if the
+//            curves are parametrized nearly proportionally to arc length.
+//            Curves from surface intersection often are not (the parametric
+//            speed of a closed intersection edge can vary 20 times along
+//            it), and the walking then follows a guide which runs ahead of,
+//            then stalls behind, the spine by millimetres, and fails
+//            (TwistedSurface after an endless crawl, or Error).
+//            Returns true if the parameter of theCurve on [theWFirst,
+//            theWLast] (the spine's part) drifts from its arc length by more
+//            than 1% of that length; theWPerLength is then the length of
+//            [theWFirst, theWLast] divided by the length of the curve on it.
+//            The elspine is then parametrized by length (exactly: the curve
+//            is kept), the first ends of the two ranges matching.
+//=======================================================================
+static bool ChFi3d_IsFarFromLength(const occ::handle<Geom_BSplineCurve>& theCurve,
+                                   const double                          theWFirst,
+                                   const double                          theWLast,
+                                   const double                          theTol,
+                                   double&                               theWPerLength)
+{
+  if (theWLast - theWFirst <= gp::Resolution())
+  {
+    return false;
+  }
+  GeomAdaptor_Curve aGAC(theCurve);
+  // Largest distance between the normalized parameter and the normalized
+  // abscissa on the spine's part, sampled on a grid.
+  const int                  aNbSamples = 200;
+  NCollection_Array1<double> anAbscissa(0, aNbSamples);
+  anAbscissa(0) = 0.;
+  for (int i = 1; i <= aNbSamples; ++i)
+  {
+    const double aT0 = theWFirst + (theWLast - theWFirst) * (i - 1) / aNbSamples;
+    const double aT1 = theWFirst + (theWLast - theWFirst) * i / aNbSamples;
+    anAbscissa(i)    = anAbscissa(i - 1) + GCPnts_AbscissaPoint::Length(aGAC, aT0, aT1);
+  }
+  const double aLength = anAbscissa(aNbSamples);
+  if (aLength <= theTol)
+  {
+    return false;
+  }
+  double aDrift = 0.;
+  for (int i = 1; i < aNbSamples; ++i)
+  {
+    aDrift = std::max(aDrift, std::abs(anAbscissa(i) / aLength - double(i) / aNbSamples));
+  }
+  theWPerLength = (theWLast - theWFirst) / aLength;
+  return aDrift >= 0.01;
+}
+
 //=================================================================================================
 
 Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
@@ -5216,6 +5364,13 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
     }
   }
   //
+  // If the parameter of the curve is far from its arc length, the elspine
+  // is parametrized by length at the end, and the knot removals below are
+  // checked (see ChFi3d_RemoveKnot).
+  double     aWPerLength = 1.;
+  const bool isFarFromLength =
+    ChFi3d_IsFarFromLength(BSpline, Wrefdeb, Wreffin, tol, aWPerLength);
+  //
   int fk, lk, MultMax, ii;
   // Deformation eventuelle pour rendre la spine C2.
   // ou C3 pour des approx C2
@@ -5263,12 +5418,12 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
   {
     if (BSpline->Multiplicity(ii) > MultMax)
     {
-      Bof = BSpline->RemoveKnot(ii, MultMax, std::abs(WL - WF) / 10);
+      ChFi3d_RemoveKnot(BSpline, ii, MultMax, std::abs(WL - WF) / 10, isFarFromLength);
     }
     // See C4
     if (BSpline->Multiplicity(ii) > MultMin)
     {
-      Bof = BSpline->RemoveKnot(ii, MultMin, std::abs(WL - WF) * 1.e-4);
+      ChFi3d_RemoveKnot(BSpline, ii, MultMin, std::abs(WL - WF) * 1.e-4, isFarFromLength);
     }
   }
   // elspine periodic => BSpline Periodic
@@ -5280,7 +5435,7 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
       // modified by NIZNHY-PKV Fri Dec 10 12:20:22 2010ft
       if (iToApproxByC2)
       {
-        Bof = BSpline->RemoveKnot(1, MultMax, std::abs(WL - WF) / 10);
+        ChFi3d_RemoveKnot(BSpline, 1, MultMax, std::abs(WL - WF) / 10, isFarFromLength);
       }
       // Bof = BSpline->RemoveKnot(1, MultMax, std::abs(WL-WF)/10);
       // modified by NIZNHY-PKV Mon Dec 13 14:12:54 2010t
@@ -5323,6 +5478,22 @@ Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
 
   // Le Resultat
   ES.SetCurve(BSpline);
+
+  // Parametrization by arc length, if the edge curves are far from it.
+  if (isFarFromLength)
+  {
+    // The knot removals and AdjustExtremity have changed the curve: the
+    // length is measured again.
+    ChFi3d_IsFarFromLength(BSpline, Wrefdeb, Wreffin, tol, aWPerLength);
+    const double aUFirst = ES.FirstParameter(), aULast = ES.LastParameter();
+    ES.SetLengthParametrization(Wrefdeb, Wrefdeb, aWPerLength, Wrefdeb, Wreffin);
+    if (ES.IsLengthParametrized() && !ES.IsPeriodic())
+    {
+      // The ends stay at the same points.
+      ES.FirstParameter(ES.ParameterFromCurve(aUFirst));
+      ES.LastParameter(ES.ParameterFromCurve(aULast));
+    }
+  }
 
   // Temporary
   // gp_Pnt ptgui;
