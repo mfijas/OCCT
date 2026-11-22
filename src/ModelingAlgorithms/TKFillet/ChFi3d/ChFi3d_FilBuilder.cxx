@@ -2341,10 +2341,12 @@ void ChFi3d_FilBuilder::SplitSurf(NCollection_Sequence<occ::handle<ChFiDS_SurfDa
                               50);
       if (Resol.IsDone())
       {
-        double Val, racine = Resol.Root();
-
-        Fonc.Value(Resol.Root(), Val);
-        if (Val < tolapp3d)
+        const double racine = Resol.Root();
+        // The root is a minimum of the distance between the iso curves at
+        // the boundaries (Fonc is the derivative of half its square, so it
+        // vanishes at any minimum): the iso v = racine is punctual only if
+        // that distance itself vanishes.
+        if (Courbe1->Value(racine).Distance(Courbe2->Value(racine)) < tolapp3d)
         {
           // the solution (avoiding the risks of confusion)
           if (LesVi.Length() == 0)
