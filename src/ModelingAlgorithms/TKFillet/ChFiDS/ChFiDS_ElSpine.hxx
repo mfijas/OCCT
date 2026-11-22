@@ -120,7 +120,36 @@ public:
 
   Standard_EXPORT void AddVertexWithTangent(const gp_Ax1& anAx1);
 
+  //! Sets the curve; the parameter of the elspine is then the parameter of C.
   Standard_EXPORT void SetCurve(const occ::handle<Geom_Curve>& C);
+
+  //! Makes the parameter of the elspine follow the length along its curve,
+  //! the curve itself being kept as it is: the point at parameter W is the
+  //! point of the curve whose signed length from the point at curve
+  //! parameter theURef is (W - theWRef) / theWPerLength. Derivatives are
+  //! those of the curve so reparametrized. A periodic curve stays periodic,
+  //! its period in W being its length times theWPerLength.
+  //! On a curve which is not periodic, the parametrization by length is
+  //! limited to the curve parameters [theUFirst, theULast]: beyond them W
+  //! stays proportional to the curve parameter, with the derivative it has
+  //! at theUFirst or theULast, so that W is C1 in the curve parameter.
+  //! SetCurve() cancels it.
+  Standard_EXPORT void SetLengthParametrization(const double theURef,
+                                                const double theWRef,
+                                                const double theWPerLength,
+                                                const double theUFirst,
+                                                const double theULast);
+
+  //! Returns true if SetLengthParametrization() is in effect.
+  Standard_EXPORT bool IsLengthParametrized() const;
+
+  //! Returns the parameter of the elspine at the point of parameter theU on
+  //! its curve (theU itself if the elspine is not length parametrized).
+  Standard_EXPORT double ParameterFromCurve(const double theU) const;
+
+  //! Returns the parameter on the curve of the point of parameter theW of the
+  //! elspine (theW itself if the elspine is not length parametrized).
+  Standard_EXPORT double CurveParameter(const double theW) const;
 
   Standard_EXPORT const occ::handle<ChFiDS_SurfData>& Previous() const;
 
@@ -159,6 +188,32 @@ private:
   bool                         periodic;
   double                       pfirstsav;
   double                       plastsav;
+
+  // Length parametrization: the signed length from myTabU(1) is tabulated at
+  // the parameters myTabU (as myTabS) and integrated by Gauss between them.
+  double lengthFrom(const int theIndex, const double theU) const;
+  double lengthOf(const double theU) const;
+  // Parameter on the curve of theW; theDU is dU/dW where it is constant
+  // (beyond the limits of the length parametrization), 0 elsewhere.
+  double toCurve(const double theW, double& theDU) const;
+  // Breaks of continuity theS, in W.
+  void   breaks(const GeomAbs_Shape theS, NCollection_Sequence<double>& theBreaks) const;
+
+  NCollection_Array1<double> myTabU;
+  NCollection_Array1<double> myTabS;
+  double                     myWRef       = 0.0;
+  double                     mySRef       = 0.0;
+  double                     myWPerLength = 1.0;
+  double                     myUPeriod    = 0.0;
+  // Limits of the length parametrization (curve and elspine parameters)
+  // and dU/dW beyond them.
+  double                     myUFirst     = 0.0;
+  double                     myULast      = 0.0;
+  double                     myWFirst     = 0.0;
+  double                     myWLast      = 0.0;
+  double                     myDUFirst    = 0.0;
+  double                     myDULast     = 0.0;
+  bool                       myByLength   = false;
 };
 
 #endif // _ChFiDS_ElSpine_HeaderFile
