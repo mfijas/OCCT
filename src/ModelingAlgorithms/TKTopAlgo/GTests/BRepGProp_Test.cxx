@@ -11,11 +11,15 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRep_Builder.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
@@ -23,6 +27,7 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_Plane.hxx>
 #include <GeomAdaptor_Curve.hxx>
+#include <gp_Elips.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
 #include <GProp_GProps.hxx>
@@ -247,4 +252,46 @@ TEST(BRepGPropTest, LinearProperties_DegenerateEdgeWithBSplinePCurveNoCrash)
   // before returning.
   EXPECT_TRUE(std::isfinite(aProps.Mass()));
   EXPECT_GE(aProps.Mass(), 0.0);
+}
+
+// With a tolerance, the integral across each face's parameter range was never refined, and its
+// error was left out of the face's: the side of a prism over a whole ellipse, one closed edge,
+// took 5 Gauss points over the full period, and came 2.1e-5 high on the volume and 0.65 % low on
+// the side's area, with a relative error of 1e-16 reported.
+TEST(BRepGPropTest, Tolerance_EllipticPrismConverges)
+{
+  const double a = 26.75, b = 20.0, h = 21.0;
+  const gp_Elips anEllipse(gp_Ax2(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), a, b);
+  const TopoDS_Face aBase = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(anEllipse)));
+  BRepPrimAPI_MakePrism aPrism(aBase, gp_Vec(0.0, 0.0, h));
+  ASSERT_TRUE(aPrism.IsDone());
+
+  // The perimeter by the trapezoid rule, which over a whole period of a smooth function is exact
+  // to round-off with a few hundred points.
+  const int aNbPoints  = 512;
+  double    aPerimeter = 0.0;
+  for (int i = 0; i < aNbPoints; ++i)
+  {
+    const double t = 2.0 * M_PI * i / aNbPoints;
+    aPerimeter += std::hypot(a * std::sin(t), b * std::cos(t)) * 2.0 * M_PI / aNbPoints;
+  }
+
+  for (const double anEps : {1.0e-5, 1.0e-7, 1.0e-9})
+  {
+    GProp_GProps aVolume;
+    BRepGProp::VolumeProperties(aPrism.Shape(), aVolume, anEps);
+    EXPECT_NEAR(aVolume.Mass(), M_PI * a * b * h, 1.0e-9 * M_PI * a * b * h) << "eps " << anEps;
+
+    for (TopExp_Explorer anExp(aPrism.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
+      if (BRepAdaptor_Surface(aFace).GetType() == GeomAbs_Plane)
+      {
+        continue;
+      }
+      GProp_GProps anArea;
+      BRepGProp::SurfaceProperties(aFace, anArea, anEps);
+      EXPECT_NEAR(anArea.Mass(), aPerimeter * h, 10.0 * anEps * aPerimeter * h) << "eps " << anEps;
+    }
+  }
 }
