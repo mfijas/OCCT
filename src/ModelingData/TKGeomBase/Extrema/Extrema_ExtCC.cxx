@@ -600,6 +600,25 @@ void Extrema_ExtCC::PrepareParallelResult(const double theUt11,
   else
   {
     // Circle - Circle
+
+    // The analysis below projects points of one circle onto the other, which holds for
+    // coaxial circles only, their axes pointing either way. The generic algorithm also
+    // finds a constant distance between circles on different axes: a circle centred on
+    // the other one, in the plane normal to it there. Its every point is then at the
+    // circle's radius from the other one, and a point of the other circle projects onto
+    // its centre, where the projection is not done. Keep the generic result for those,
+    // as for curves other than lines and circles.
+    const gp_Ax1 anAx1 = myC[0]->Circle().Axis();
+    const gp_Ax1 anAx2 = myC[1]->Circle().Axis();
+    if (!anAx1.IsParallel(anAx2, Precision::Angular())
+        || gp_Lin(anAx1).Distance(anAx2.Location()) > Precision::Confusion())
+    {
+      mySqDist.Append(theSqDist);
+      myDone       = true;
+      myIsParallel = true;
+      return;
+    }
+
     myIsParallel = false;
 
     // Two arcs with ranges [U1, U2] and [V1, V2] correspondingly are
