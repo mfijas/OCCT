@@ -1,0 +1,20 @@
+puts "========"
+puts "Properties of an elliptic prism to a tolerance"
+puts "========"
+puts ""
+#################################################
+# With a tolerance, the integral across the prism's side was never refined:
+# 5 Gauss points over the whole period of its ellipse. The volume came
+# 2.1e-5 high (35296.5) and the side's area 0.65 % low (3080.28), with a
+# relative error of 1e-16 reported.
+#################################################
+
+ellipse e 0 0 0 26.75 20
+mkedge ed e
+wire w ed
+mkplane f w
+prism p f 0 0 21
+explode p f
+
+checkprops p -v [expr {acos(-1) * 26.75 * 20 * 21}] -eps 1.e-7 -deps 5.e-6
+checkprops p_1 -s 3100.354054 -eps 1.e-7 -deps 5.e-6

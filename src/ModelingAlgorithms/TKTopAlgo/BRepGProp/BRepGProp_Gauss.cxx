@@ -681,6 +681,7 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
             lr  = 0.5 * (L2.At(iLS) - L1.At(iLS));
 
             CIx = CIy = CIz = CIxy = CIxz = CIyz = 0.0;
+            ErrUL.ChangeAt(iLS) = 0.0;
 
             for (iGL = 0; iGL < iGLEnd; ++iGL)
             {
@@ -728,14 +729,18 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
                   }
                 }
 
-                ErrUL.ChangeAt(iLS) = 0.0;
-                kUEnd               = 1;
-                JU                  = 0;
+                kUEnd = 1;
+                JU    = 0;
 
                 if (std::abs(u2 - u1) < EPS_PARAM)
                 {
                   continue;
                 }
+
+                // The inner integral's tolerance: its share of the face's, as Eps = 10 * EpsU *
+                // |(u2 - u1) * Dul| below gives it. Zero on the first pass along the boundary,
+                // before Eps is known, which keeps the inner integral at its first subdivision.
+                EpsU = isVerifyComputation && Eps > 0.0 ? 0.1 * Eps / std::abs((u2 - u1) * Dul) : 0.0;
 
                 iUSubEnd =
                   fillIntervalBounds(u1, u2, UKnots, NumSubs, anInertiaU, U1, U2, ErrU, nullptr);
@@ -792,7 +797,10 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
                       BRepGProp_Gauss::Inertia aLocal[2];
 
                       const size_t iUS     = URange[kU];
-                      const int    aLength = iGLEnd - iGL;
+                      // Both rules on both passes along the boundary: the second pass refines
+                      // the inner integral as the first does, so the two passes differ only by
+                      // the boundary's rule.
+                      const int aLength = iGLEnd;
 
                       const double um = 0.5 * (U2.At(iUS) + U1.At(iUS));
                       const double ur = 0.5 * (U2.At(iUS) - U1.At(iUS));
@@ -845,11 +853,6 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
                         anUI.Izz = mult(aLocal[0].Izz, ur);
                       }
 
-                      if (iGL > 0)
-                      {
-                        continue;
-                      }
-
                       double aDMass = std::abs(aLocal[1].Mass - aLocal[0].Mass);
 
                       if (myType == GaussType::Vinert)
@@ -887,7 +890,10 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
 
                   if (JU == iUSubEnd)
                   {
-                    kUEnd  = 2;
+                    kUEnd = 2;
+                  }
+                  if (kUEnd == 2)
+                  {
                     ErrorU = *std::max_element(ErrU.cbegin(), ErrU.cend());
                   }
                 } while ((ErrorU - EpsU > 0.0 && EpsU != 0.0) || kUEnd == 1);
@@ -907,7 +913,9 @@ double BRepGProp_Gauss::Compute(BRepGProp_Face&   theSurface,
                   continue;
                 }
 
-                ErrUL.ChangeAt(iLS) = ErrorU * std::abs((u2 - u1) * Dul);
+                // The largest inner error along this part of the boundary, which the outer
+                // integral's error takes in.
+                ErrUL.ChangeAt(iLS) = std::max(ErrUL.At(iLS), ErrorU * std::abs((u2 - u1) * Dul));
 
                 for (size_t anIndex = 0; anIndex < JU; ++anIndex)
                 {
