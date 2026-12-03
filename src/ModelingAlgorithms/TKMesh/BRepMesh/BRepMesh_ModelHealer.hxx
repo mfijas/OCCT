@@ -164,6 +164,7 @@ private:
   occ::handle<IMeshData_Model>                     myModel;
   IMeshTools_Parameters                            myParameters;
   Handle(IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs) myFaceIntersectingEdges;
+  Handle(IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs) myFaceFoldingEdges;
 };
 
 #endif
