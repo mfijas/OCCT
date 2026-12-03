@@ -151,10 +151,12 @@ bool BRepMesh_ModelHealer::performInternal(const occ::handle<IMeshData_Model>& t
   myParameters.MinSize = Precision::Confusion();
 
   myFaceIntersectingEdges = new IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs;
+  myFaceFoldingEdges      = new IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs;
   for (int aFaceIt = 0; aFaceIt < myModel->FacesNb(); ++aFaceIt)
   {
     myFaceIntersectingEdges->Bind(myModel->GetFace(aFaceIt).get(),
                                   Handle(IMeshData::MapOfIEdgePtr)());
+    myFaceFoldingEdges->Bind(myModel->GetFace(aFaceIt).get(), Handle(IMeshData::MapOfIEdgePtr)());
   }
 
   // TODO: Here we can process edges in order to remove close discrete points.
@@ -172,7 +174,10 @@ bool BRepMesh_ModelHealer::performInternal(const occ::handle<IMeshData_Model>& t
     }
   }
 
+  // A fold left after refinement is meshed as it is: it does not make the wire
+  // self-intersecting, and the mesher often copes with it.
   myFaceIntersectingEdges.Nullify();
+  myFaceFoldingEdges.Nullify();
   myModel.Nullify(); // Do not hold link to model.
   return true;
 }
@@ -224,14 +229,18 @@ void BRepMesh_ModelHealer::amplifyEdges()
 
 bool BRepMesh_ModelHealer::popEdgesToUpdate(IMeshData::MapOfIEdgePtr& theEdgesToUpdate)
 {
-  IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs::Iterator aFaceIt(*myFaceIntersectingEdges);
-  for (; aFaceIt.More(); aFaceIt.Next())
+  for (const Handle(IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs)& aFaceEdges :
+       {myFaceIntersectingEdges, myFaceFoldingEdges})
   {
-    Handle(IMeshData::MapOfIEdgePtr)& aIntersections = aFaceIt.ChangeValue();
-    if (!aIntersections.IsNull())
+    IMeshData::DMapOfIFacePtrsMapOfIEdgePtrs::Iterator aFaceIt(*aFaceEdges);
+    for (; aFaceIt.More(); aFaceIt.Next())
     {
-      NCollection_MapAlgo::Unite(theEdgesToUpdate, *aIntersections);
-      aIntersections.Nullify();
+      Handle(IMeshData::MapOfIEdgePtr)& aEdges = aFaceIt.ChangeValue();
+      if (!aEdges.IsNull())
+      {
+        NCollection_MapAlgo::Unite(theEdgesToUpdate, *aEdges);
+        aEdges.Nullify();
+      }
     }
   }
 
@@ -249,13 +258,21 @@ void BRepMesh_ModelHealer::process(const IMeshData::IFaceHandle& theDFace) const
     Handle(IMeshData::MapOfIEdgePtr)& aIntersections =
       myFaceIntersectingEdges->ChangeFind(theDFace.get());
     aIntersections.Nullify();
+    Handle(IMeshData::MapOfIEdgePtr)& aFoldings = myFaceFoldingEdges->ChangeFind(theDFace.get());
+    aFoldings.Nullify();
 
     fixFaceBoundaries(theDFace);
 
     if (!theDFace->IsSet(IMeshData_Failure))
     {
       BRepMesh_FaceChecker aChecker(theDFace, myParameters);
-      if (!aChecker.Perform())
+      const bool           isWireValid = aChecker.Perform();
+      if (!aChecker.GetFoldingEdges()->IsEmpty())
+      {
+        aFoldings = aChecker.GetFoldingEdges();
+      }
+
+      if (!isWireValid)
       {
 #ifdef DEBUG_HEALER
         std::cout << "Failed : #" << aChecker.GetIntersectingEdges()->Size() << std::endl;

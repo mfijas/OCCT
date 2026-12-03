@@ -74,6 +74,11 @@ public: //! @name mesher API
     return myIntersectingEdges;
   }
 
+  //! Returns edges to refine where the wire folds between two edges: a crossing
+  //! that is near-tangent or closes a small loop, as where edges meet at a zero
+  //! angle. A fold does not make the wire self-intersecting.
+  const Handle(IMeshData::MapOfIEdgePtr)& GetFoldingEdges() const { return myFoldingEdges; }
+
   //! Checks wire with the given index for intersection with others.
   void operator()(const int theWireIndex) const { perform(theWireIndex); }
 
@@ -104,7 +109,9 @@ private:
   occ::handle<ArrayOfSegments>      myWiresSegments;
   occ::handle<ArrayOfBndBoxTree>    myWiresBndBoxTree;
   occ::handle<ArrayOfMapOfIEdgePtr> myWiresIntersectingEdges;
+  occ::handle<ArrayOfMapOfIEdgePtr> myWiresFoldingEdges;
   Handle(IMeshData::MapOfIEdgePtr)  myIntersectingEdges;
+  Handle(IMeshData::MapOfIEdgePtr)  myFoldingEdges;
 };
 
 #endif

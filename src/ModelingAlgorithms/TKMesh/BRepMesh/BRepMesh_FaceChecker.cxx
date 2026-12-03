@@ -114,7 +114,8 @@ public:
       : myMaxLoopSize(M_PI * theTolerance * theTolerance),
         mySelfSegmentIndex(-1),
         mySegment(nullptr),
-        myIndices(256, new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE))
+        myIndices(256, new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE)),
+        myFoldIndices(16, new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE))
   {
   }
 
@@ -128,6 +129,7 @@ public:
   void Reset(const BRepMesh_FaceChecker::Segment* theSegment, const int theSelfSegmentIndex)
   {
     myIndices.Clear();
+    myFoldIndices.Clear();
 
     mySelfSegmentIndex = theSelfSegmentIndex;
     mySegment          = theSegment;
@@ -158,41 +160,19 @@ public:
 
     if (aIntStatus == BRepMesh_GeomTool::Cross)
     {
-      const double aAngle = gp_Vec2d(mySegment->Point1->XY(), mySegment->Point2->XY())
-                              .Angle(gp_Vec2d(aSegment.Point1->XY(), aSegment.Point2->XY()));
-
-      if (std::abs(aAngle) < MaxTangentAngle)
+      // A near-tangent crossing or a small loop within one edge is noise of
+      // its discretization. Between two edges of a wire it is a fold,
+      // typically where they meet at a zero angle: the chord of one passes
+      // beyond the polygon of the other, and the face cannot be triangulated.
+      if (isNoise(aSegment, theSegmentIndex, aIntPnt))
       {
-        return false;
-      }
-
-      if (mySelfSegmentIndex != -1)
-      {
-        gp_XY        aPrevVec;
-        double       aSumS   = 0.;
-        const gp_XY& aRefPnt = aIntPnt.Coord();
-        for (int i = mySelfSegmentIndex; i < theSegmentIndex; ++i)
-        {
-          const BRepMesh_FaceChecker::Segment& aCurrSegment = mySegments->Value(i);
-          gp_XY                                aCurVec      = aCurrSegment.Point2->XY() - aRefPnt;
-
-          if (aCurVec.SquareModulus() < gp::Resolution())
-          {
-            continue;
-          }
-
-          if (aPrevVec.SquareModulus() > gp::Resolution())
-          {
-            aSumS += aPrevVec ^ aCurVec;
-          }
-
-          aPrevVec = aCurVec;
-        }
-
-        if (std::abs(aSumS / 2.) < myMaxLoopSize)
+        if (mySelfSegmentIndex == -1 || aSegment.EdgePtr == mySegment->EdgePtr)
         {
           return false;
         }
+
+        myFoldIndices.Append(theSegmentIndex);
+        return true;
       }
 
       myIndices.Append(theSegmentIndex);
@@ -205,6 +185,53 @@ public:
   //! Returns indices of intersecting segments.
   const IMeshData::VectorOfInteger& Indices() const { return myIndices; }
 
+  //! Returns indices of segments of other edges that fold with the current one.
+  const IMeshData::VectorOfInteger& FoldIndices() const { return myFoldIndices; }
+
+private:
+  //! Returns true if the crossing of the current segment with the given one is
+  //! near-tangent or closes a loop smaller than the tolerance.
+  bool isNoise(const BRepMesh_FaceChecker::Segment& theSegment,
+               const int                            theSegmentIndex,
+               const gp_Pnt2d&                      theIntPnt) const
+  {
+    const double aAngle = gp_Vec2d(mySegment->Point1->XY(), mySegment->Point2->XY())
+                            .Angle(gp_Vec2d(theSegment.Point1->XY(), theSegment.Point2->XY()));
+
+    if (std::abs(aAngle) < MaxTangentAngle)
+    {
+      return true;
+    }
+
+    if (mySelfSegmentIndex == -1)
+    {
+      return false;
+    }
+
+    gp_XY        aPrevVec;
+    double       aSumS   = 0.;
+    const gp_XY& aRefPnt = theIntPnt.Coord();
+    for (int i = mySelfSegmentIndex; i < theSegmentIndex; ++i)
+    {
+      const BRepMesh_FaceChecker::Segment& aCurrSegment = mySegments->Value(i);
+      gp_XY                                aCurVec      = aCurrSegment.Point2->XY() - aRefPnt;
+
+      if (aCurVec.SquareModulus() < gp::Resolution())
+      {
+        continue;
+      }
+
+      if (aPrevVec.SquareModulus() > gp::Resolution())
+      {
+        aSumS += aPrevVec ^ aCurVec;
+      }
+
+      aPrevVec = aCurVec;
+    }
+
+    return std::abs(aSumS / 2.) < myMaxLoopSize;
+  }
+
 private:
   double                                 myMaxLoopSize;
   int                                    mySelfSegmentIndex;
@@ -212,6 +239,7 @@ private:
   const BRepMesh_FaceChecker::Segment*   mySegment;
   Bnd_Box2d                              myBox;
   IMeshData::VectorOfInteger             myIndices;
+  IMeshData::VectorOfInteger             myFoldIndices;
 };
 } // namespace
 
@@ -233,6 +261,7 @@ BRepMesh_FaceChecker::~BRepMesh_FaceChecker() = default;
 bool BRepMesh_FaceChecker::Perform()
 {
   myIntersectingEdges = new IMeshData::MapOfIEdgePtr;
+  myFoldingEdges      = new IMeshData::MapOfIEdgePtr;
   collectSegments();
 
   OSD_Parallel::For(0, myDFace->WiresNb(), *this, !isParallel());
@@ -241,6 +270,7 @@ bool BRepMesh_FaceChecker::Perform()
   myWiresBndBoxTree.Nullify();
   myWiresSegments.Nullify();
   myWiresIntersectingEdges.Nullify();
+  myWiresFoldingEdges.Nullify();
   return myIntersectingEdges->IsEmpty();
 }
 
@@ -252,6 +282,7 @@ void BRepMesh_FaceChecker::collectSegments()
   OSD_Parallel::For(0, myDFace->WiresNb(), aSegmentsFiller, !isParallel());
 
   myWiresIntersectingEdges = new ArrayOfMapOfIEdgePtr(0, myDFace->WiresNb() - 1);
+  myWiresFoldingEdges      = new ArrayOfMapOfIEdgePtr(0, myDFace->WiresNb() - 1);
 }
 
 //=================================================================================================
@@ -261,6 +292,7 @@ void BRepMesh_FaceChecker::perform(const int theWireIndex) const
   const occ::handle<Segments>&      aSegments1 = myWiresSegments->Value(theWireIndex);
   Handle(IMeshData::MapOfIEdgePtr)& aIntersections =
     myWiresIntersectingEdges->ChangeValue(theWireIndex);
+  Handle(IMeshData::MapOfIEdgePtr)& aFoldings = myWiresFoldingEdges->ChangeValue(theWireIndex);
 
   // TODO: Tolerance is set to twice value of face deflection in order to fit regressions.
   BndBox2dTreeSelector aSelector(2 * myDFace->GetDeflection());
@@ -276,18 +308,36 @@ void BRepMesh_FaceChecker::perform(const int theWireIndex) const
       aSelector.Reset(&aSegment1, (aWireIt == theWireIndex) ? aSegmentIt : -1);
       if (aBndBoxTree2->Select(aSelector) != 0)
       {
-        if (aIntersections.IsNull())
+        const IMeshData::VectorOfInteger& aSegments = aSelector.Indices();
+        if (!aSegments.IsEmpty())
         {
-          aIntersections = new IMeshData::MapOfIEdgePtr;
+          if (aIntersections.IsNull())
+          {
+            aIntersections = new IMeshData::MapOfIEdgePtr;
+          }
+          aIntersections->Add(aSegment1.EdgePtr);
         }
 
-        aIntersections->Add(aSegment1.EdgePtr);
-
-        const IMeshData::VectorOfInteger& aSegments = aSelector.Indices();
         for (int aSelIt = 0; aSelIt < aSegments.Length(); ++aSelIt)
         {
           const BRepMesh_FaceChecker::Segment& aSegment2 = aSegments2->Value(aSegments(aSelIt));
           aIntersections->Add(aSegment2.EdgePtr);
+        }
+
+        // Refining both edges of a fold keeps the ratio of their chords,
+        // which decides the fold, so only the edge with the longer chord
+        // is refined.
+        const IMeshData::VectorOfInteger& aFolds = aSelector.FoldIndices();
+        if (!aFolds.IsEmpty() && aFoldings.IsNull())
+        {
+          aFoldings = new IMeshData::MapOfIEdgePtr;
+        }
+        for (int aSelIt = 0; aSelIt < aFolds.Length(); ++aSelIt)
+        {
+          const BRepMesh_FaceChecker::Segment& aSegment2 = aSegments2->Value(aFolds(aSelIt));
+          const double aSqLen1 = aSegment1.Point1->SquareDistance(*aSegment1.Point2);
+          const double aSqLen2 = aSegment2.Point1->SquareDistance(*aSegment2.Point2);
+          aFoldings->Add(aSqLen1 > aSqLen2 ? aSegment1.EdgePtr : aSegment2.EdgePtr);
         }
       }
     }
@@ -304,6 +354,12 @@ void BRepMesh_FaceChecker::collectResult()
     if (!aEdges.IsNull())
     {
       NCollection_MapAlgo::Unite(*myIntersectingEdges, *aEdges);
+    }
+
+    const Handle(IMeshData::MapOfIEdgePtr)& aFoldEdges = myWiresFoldingEdges->Value(aWireIt);
+    if (!aFoldEdges.IsNull())
+    {
+      NCollection_MapAlgo::Unite(*myFoldingEdges, *aFoldEdges);
     }
   }
 }

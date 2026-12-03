@@ -16,6 +16,8 @@
 #include <BVH_Triangulation.hxx>
 #include <BVH_Tools.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -584,4 +586,52 @@ TEST(BRepMesh_IncrementalMeshTest, LocalizedSplinePeaksRespectDeflection)
     }
     EXPECT_LE(aMaxDistance, aParameters.Deflection);
   }
+}
+
+// A sphere cut by two planes and a cylinder tangent to both has a face with two
+// zero-angle corners. The chord of a plane's circle passes beyond the polygon of
+// the cylinder's curve near such a corner, so the face's boundary folds; meshing
+// must refine the circle rather than leave the face without triangles.
+TEST(BRepMesh_IncrementalMeshTest, SpherePatchWithZeroAngleCorners_IsMeshedWatertight)
+{
+  // Planes x = 9.65 and y = 9.65; the cylinder r = 1.5 touches both.
+  const TopoDS_Shape aBox =
+    BRepPrimAPI_MakeBox(gp_Pnt(9.65, 9.65, 0.0), gp_Pnt(11.15, 11.15, 30.0)).Shape();
+  const TopoDS_Shape aCylinder =
+    BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(11.15, 11.15, 0.0), gp::DZ()), 1.5, 30.0).Shape();
+  BRepAlgoAPI_Cut aWedge(aBox, aCylinder);
+  ASSERT_TRUE(aWedge.IsDone());
+  BRepAlgoAPI_Common aShape(aWedge.Shape(), BRepPrimAPI_MakeSphere(22.0).Shape());
+  ASSERT_TRUE(aShape.IsDone());
+
+  BRepMesh_IncrementalMesh aMesher(aShape.Shape(), 0.01, false, 0.1, false);
+  ASSERT_TRUE(aMesher.IsDone());
+  EXPECT_EQ(aMesher.GetStatusFlags(), 0);
+
+  int aSphereFaces = 0;
+  for (TopExp_Explorer aFaceExplorer(aShape.Shape(), TopAbs_FACE); aFaceExplorer.More();
+       aFaceExplorer.Next())
+  {
+    const TopoDS_Face&                    aFace = TopoDS::Face(aFaceExplorer.Current());
+    TopLoc_Location                       aLocation;
+    const occ::handle<Poly_Triangulation> aTriangulation =
+      BRep_Tool::Triangulation(aFace, aLocation);
+    ASSERT_FALSE(aTriangulation.IsNull());
+    EXPECT_GT(aTriangulation->NbTriangles(), 0);
+    if (BRepAdaptor_Surface(aFace).GetType() == GeomAbs_Sphere)
+    {
+      ++aSphereFaces;
+    }
+
+    // Every edge has its nodes on the face's triangulation, so the mesh is closed.
+    for (TopExp_Explorer anEdgeExplorer(aFace, TopAbs_EDGE); anEdgeExplorer.More();
+         anEdgeExplorer.Next())
+    {
+      EXPECT_FALSE(BRep_Tool::PolygonOnTriangulation(TopoDS::Edge(anEdgeExplorer.Current()),
+                                                     aTriangulation,
+                                                     aLocation)
+                     .IsNull());
+    }
+  }
+  EXPECT_EQ(aSphereFaces, 1);
 }
