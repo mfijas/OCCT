@@ -223,6 +223,38 @@ TEST(GeomGridEval_BSplineSurfaceTest, MultiSpanSurface)
   }
 }
 
+// A grid shares each span's cache between its U parameters: every value must be the same, to the
+// bit, as when each row is evaluated alone.
+TEST(GeomGridEval_BSplineSurfaceTest, MultiSpanSurface_GridEqualsItsRows)
+{
+  occ::handle<Geom_BSplineSurface> aSurf = CreateMultiSpanBSplineSurface();
+  GeomGridEval_BSplineSurface      anEval(aSurf);
+
+  NCollection_Array1<double> aUParams = CreateUniformParams(0.0, 1.0, 21);
+  NCollection_Array1<double> aVParams = CreateUniformParams(0.0, 1.0, 21);
+
+  NCollection_Array2<gp_Pnt>               aGrid   = anEval.EvaluateGrid(aUParams, aVParams);
+  NCollection_Array2<GeomGridEval::SurfD1> aGridD1 = anEval.EvaluateGridD1(aUParams, aVParams);
+
+  const auto isSame = [](const gp_XYZ& theA, const gp_XYZ& theB) {
+    return theA.X() == theB.X() && theA.Y() == theB.Y() && theA.Z() == theB.Z();
+  };
+  for (int iU = 1; iU <= 21; ++iU)
+  {
+    NCollection_Array1<double> aRowU(1, 1);
+    aRowU.SetValue(1, aUParams.Value(iU));
+    NCollection_Array2<gp_Pnt>               aRow   = anEval.EvaluateGrid(aRowU, aVParams);
+    NCollection_Array2<GeomGridEval::SurfD1> aRowD1 = anEval.EvaluateGridD1(aRowU, aVParams);
+    for (int iV = 1; iV <= 21; ++iV)
+    {
+      EXPECT_TRUE(isSame(aGrid.Value(iU, iV).XYZ(), aRow.Value(1, iV).XYZ()));
+      EXPECT_TRUE(isSame(aGridD1.Value(iU, iV).Point.XYZ(), aRowD1.Value(1, iV).Point.XYZ()));
+      EXPECT_TRUE(isSame(aGridD1.Value(iU, iV).D1U.XYZ(), aRowD1.Value(1, iV).D1U.XYZ()));
+      EXPECT_TRUE(isSame(aGridD1.Value(iU, iV).D1V.XYZ(), aRowD1.Value(1, iV).D1V.XYZ()));
+    }
+  }
+}
+
 TEST(GeomGridEval_BSplineSurfaceTest, HigherDegree)
 {
   NCollection_Array2<gp_Pnt> aPoles(1, 4, 1, 4);

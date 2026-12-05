@@ -1333,6 +1333,21 @@ void Adaptor3d_TopolTool::BSplSamplePnts(const double theDefl,
 
   // Analysis of deflection
 
+  // The analysis visits each grid point many times, and a B-spline adaptor caches one span,
+  // which jumping between points rebuilds. The value at a point doesn't depend on which span
+  // is cached, so each point is evaluated once, when first needed, and kept.
+  NCollection_Array2<gp_Pnt> aGridPnts(1, nbsu, 1, nbsv);
+  NCollection_Array2<bool>   aGridDone(1, nbsu, 1, nbsv);
+  aGridDone.Init(false);
+  const auto aGridValue = [&](const int theIU, const int theIV) -> const gp_Pnt& {
+    if (!aGridDone(theIU, theIV))
+    {
+      aGridPnts(theIU, theIV) = myS->Value(anUPars(theIU), aVPars(theIV));
+      aGridDone(theIU, theIV) = true;
+    }
+    return aGridPnts(theIU, theIV);
+  };
+
   double aDefl2 = std::max(theDefl * theDefl, 1.e-9);
   double tol    = std::max(0.01 * aDefl2, 1.e-9);
   int    l;
@@ -1342,7 +1357,6 @@ void Adaptor3d_TopolTool::BSplSamplePnts(const double theDefl,
   // myNbSamplesU = 2;
   for (i = 1; i <= nbsv; ++i)
   {
-    t1         = aVPars(i);
     j          = 1;
     bool bCont = true;
     while (j < nbsu - 1 && bCont)
@@ -1354,12 +1368,10 @@ void Adaptor3d_TopolTool::BSplSamplePnts(const double theDefl,
         continue;
       }
 
-      t2        = anUPars(j);
-      gp_Pnt p1 = myS->Value(t2, t1);
+      const gp_Pnt& p1 = aGridValue(j, i);
       for (k = j + 2; k <= nbsu; ++k)
       {
-        t2        = anUPars(k);
-        gp_Pnt p2 = myS->Value(t2, t1);
+        const gp_Pnt& p2 = aGridValue(k, i);
         // gce_MakeLin MkLin(p1, p2);
         // const gp_Lin& lin = MkLin.Value();
 
@@ -1379,7 +1391,7 @@ void Adaptor3d_TopolTool::BSplSamplePnts(const double theDefl,
             break;
           }
 
-          gp_Pnt pp = myS->Value(anUPars(l), t1);
+          const gp_Pnt& pp = aGridValue(l, i);
           double d  = lin.SquareDistance(pp);
 
           if (d <= aDefl2)
@@ -1457,7 +1469,6 @@ void Adaptor3d_TopolTool::BSplSamplePnts(const double theDefl,
   // myNbSamplesV = 2;
   for (i = 1; i <= nbsu; ++i)
   {
-    t1         = anUPars(i);
     j          = 1;
     bool bCont = true;
     while (j < nbsv - 1 && bCont)
@@ -1469,12 +1480,10 @@ void Adaptor3d_TopolTool::BSplSamplePnts(const double theDefl,
         continue;
       }
 
-      t2        = aVPars(j);
-      gp_Pnt p1 = myS->Value(t1, t2);
+      const gp_Pnt& p1 = aGridValue(i, j);
       for (k = j + 2; k <= nbsv; ++k)
       {
-        t2        = aVPars(k);
-        gp_Pnt p2 = myS->Value(t1, t2);
+        const gp_Pnt& p2 = aGridValue(i, k);
 
         if (p1.SquareDistance(p2) <= tol)
         {
@@ -1493,7 +1502,7 @@ void Adaptor3d_TopolTool::BSplSamplePnts(const double theDefl,
             break;
           }
 
-          gp_Pnt pp = myS->Value(t1, aVPars(l));
+          const gp_Pnt& pp = aGridValue(i, l);
           double d  = lin.SquareDistance(pp);
 
           if (d <= aDefl2)
