@@ -37,6 +37,8 @@
 #include <IntCurveSurface_TheQuadCurvExactHInter.hxx>
 #include <IntCurveSurface_TheQuadCurvFuncOfTheQuadCurvExactHInter.hxx>
 
+#include <memory>
+
 #include "IntCurveSurface_Inter.pxx"
 
 // Type aliases for readability
@@ -124,6 +126,9 @@ void IntCurveSurface_HInter::Perform(const TheCurve&   curve,
                                      const double      U2,
                                      const double      V2)
 {
+  // A curve with several C2 intervals is intersected one interval at a time, each against the
+  // same UV bounds of the surface: sample the surface into its polyhedron once.
+  std::unique_ptr<ThePolyhedron> aPolyhedron;
   IntCurveSurface_InterImpl::
     PerformBounds<TheCurve, TheCurveTool, TheSurface, TheSurfaceTool, ThePolygon>(
       curve,
@@ -139,13 +144,27 @@ void IntCurveSurface_HInter::Perform(const TheCurve&   curve,
              double            v1,
              double            u2,
              double            v2) { this->PerformConicSurf(conic, c, s, u1, v1, u2, v2); },
-      [this](const TheCurve&   c,
-             const ThePolygon& p,
-             const TheSurface& s,
-             double            u1,
-             double            v1,
-             double            u2,
-             double            v2) { this->InternalPerform(c, p, s, u1, v1, u2, v2); },
+      [this, &aPolyhedron](const TheCurve&   c,
+                           const ThePolygon& p,
+                           const TheSurface& s,
+                           double            u1,
+                           double            v1,
+                           double            u2,
+                           double            v2) {
+        const GeomAbs_SurfaceType aType = TheSurfaceTool::GetType(s);
+        if (aType == GeomAbs_Plane || aType == GeomAbs_Cylinder || aType == GeomAbs_Cone
+            || aType == GeomAbs_Sphere)
+        {
+          this->InternalPerform(c, p, s, u1, v1, u2, v2);
+          return;
+        }
+        if (!aPolyhedron)
+        {
+          aPolyhedron = IntCurveSurface_InterImpl::
+            MakePolyhedron<TheSurface, TheSurfaceTool, ThePolyhedron>(s, u1, v1, u2, v2);
+        }
+        this->InternalPerform(c, p, s, *aPolyhedron, u1, v1, u2, v2);
+      },
       [this](const TheCurve& c, const TheSurface& s) { this->InternalPerformCurveQuadric(c, s); });
 }
 
