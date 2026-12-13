@@ -35,6 +35,7 @@
 #include <IntAna_QuadQuadGeo.hxx>
 #include <IntCurveSurface_HInter.hxx>
 #include <IntCurveSurface_IntersectionPoint.hxx>
+#include <IntCurveSurface_PolyhedronCache.hxx>
 #include <IntCurveSurface_IntersectionSegment.hxx>
 #include <IntTools_Context.hxx>
 #include <IntTools_CurveRangeLocalizeData.hxx>
@@ -568,7 +569,7 @@ void IntTools_BeanFaceIntersector::ComputeAroundExactIntersection()
   occ::handle<BRepAdaptor_Curve>   aCurve   = new BRepAdaptor_Curve(myCurve);
   occ::handle<BRepAdaptor_Surface> aSurface = new BRepAdaptor_Surface(mySurface);
 
-  anExactIntersector.Perform(aCurve, aSurface);
+  anExactIntersector.Perform(aCurve, aSurface, myContext->SurfacePolyhedra(mySurface.Face()));
 
   if (anExactIntersector.IsDone())
   {

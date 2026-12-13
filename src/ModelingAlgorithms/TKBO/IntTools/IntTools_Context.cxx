@@ -29,6 +29,7 @@
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
+#include <IntCurveSurface_PolyhedronCache.hxx>
 #include <IntTools_Context.hxx>
 #include <IntTools_FClass2d.hxx>
 #include <IntTools_SurfaceRangeLocalizeData.hxx>
@@ -62,7 +63,8 @@ IntTools_Context::IntTools_Context()
       mySurfAdaptorMap(100, myAllocator),
       myOBBMap(100, myAllocator),
       myCreateFlag(0),
-      myPOnSTolerance(1.e-12)
+      myPOnSTolerance(1.e-12),
+      myPolyhedraMap(100, myAllocator)
 {
 }
 
@@ -81,7 +83,8 @@ IntTools_Context::IntTools_Context(const occ::handle<NCollection_BaseAllocator>&
       mySurfAdaptorMap(100, myAllocator),
       myOBBMap(100, myAllocator),
       myCreateFlag(1),
-      myPOnSTolerance(1.e-12)
+      myPOnSTolerance(1.e-12),
+      myPolyhedraMap(100, myAllocator)
 {
 }
 
@@ -190,6 +193,18 @@ IntTools_Context::~IntTools_Context()
     myAllocator->Free(pOBB);
   }
   myOBBMap.Clear();
+
+  for (NCollection_DataMap<TopoDS_Shape,
+                           IntCurveSurface_PolyhedronCache*,
+                           TopTools_ShapeMapHasher>::Iterator anIt(myPolyhedraMap);
+       anIt.More();
+       anIt.Next())
+  {
+    IntCurveSurface_PolyhedronCache* pPolyhedra = anIt.Value();
+    (*pPolyhedra).~IntCurveSurface_PolyhedronCache();
+    myAllocator->Free(pPolyhedra);
+  }
+  myPolyhedraMap.Clear();
 }
 
 //=================================================================================================
@@ -336,6 +351,22 @@ BRepAdaptor_Surface& IntTools_Context::SurfaceAdaptor(const TopoDS_Face& theFace
     mySurfAdaptorMap.Bind(theFace, pBAS);
   }
   return *pBAS;
+}
+
+//=================================================================================================
+
+IntCurveSurface_PolyhedronCache& IntTools_Context::SurfacePolyhedra(const TopoDS_Face& theFace)
+{
+  IntCurveSurface_PolyhedronCache* pPolyhedra = nullptr;
+  if (!myPolyhedraMap.Find(theFace, pPolyhedra))
+  {
+    pPolyhedra = (IntCurveSurface_PolyhedronCache*)myAllocator->Allocate(
+      sizeof(IntCurveSurface_PolyhedronCache));
+    new (pPolyhedra) IntCurveSurface_PolyhedronCache();
+    //
+    myPolyhedraMap.Bind(theFace, pPolyhedra);
+  }
+  return *pPolyhedra;
 }
 
 //=================================================================================================

@@ -26,6 +26,7 @@
 #include <gp_Lin.hxx>
 #include <gp_Parab.hxx>
 #include <IntAna_IntConicQuad.hxx>
+#include <IntCurveSurface_PolyhedronCache.hxx>
 #include <IntCurveSurface_TheCSFunctionOfHInter.hxx>
 #include <IntCurveSurface_TheExactHInter.hxx>
 #include <IntCurveSurface_TheHCurveTool.hxx>
@@ -107,14 +108,27 @@ void IntCurveSurface_HInter::DoNewBounds(const TheSurface&                 surfa
 
 void IntCurveSurface_HInter::Perform(const TheCurve& curve, const TheSurface& surface)
 {
+  IntCurveSurface_PolyhedronCache aPolyhedra;
+  Perform(curve, surface, aPolyhedra);
+}
+
+//=================================================================================================
+
+void IntCurveSurface_HInter::Perform(const TheCurve&                  curve,
+                                     const TheSurface&                surface,
+                                     IntCurveSurface_PolyhedronCache& polyhedra)
+{
   IntCurveSurface_InterImpl::Perform<TheCurve, TheCurveTool, TheSurface, TheSurfaceTool>(
     curve,
     surface,
     done,
     [this]() { this->ResetFields(); },
-    [this](const TheCurve& c, const TheSurface& s, double u0, double v0, double u1, double v1) {
-      this->Perform(c, s, u0, v0, u1, v1);
-    });
+    [this, &polyhedra](const TheCurve&   c,
+                       const TheSurface& s,
+                       double            u0,
+                       double            v0,
+                       double            u1,
+                       double            v1) { this->Perform(c, s, u0, v0, u1, v1, polyhedra); });
 }
 
 //=================================================================================================
@@ -126,9 +140,20 @@ void IntCurveSurface_HInter::Perform(const TheCurve&   curve,
                                      const double      U2,
                                      const double      V2)
 {
-  // A curve with several C2 intervals is intersected one interval at a time, each against the
-  // same UV bounds of the surface: sample the surface into its polyhedron once.
-  std::unique_ptr<ThePolyhedron> aPolyhedron;
+  IntCurveSurface_PolyhedronCache aPolyhedra;
+  Perform(curve, surface, U1, V1, U2, V2, aPolyhedra);
+}
+
+//=================================================================================================
+
+void IntCurveSurface_HInter::Perform(const TheCurve&                  curve,
+                                     const TheSurface&                surface,
+                                     const double                     U1,
+                                     const double                     V1,
+                                     const double                     U2,
+                                     const double                     V2,
+                                     IntCurveSurface_PolyhedronCache& polyhedra)
+{
   IntCurveSurface_InterImpl::
     PerformBounds<TheCurve, TheCurveTool, TheSurface, TheSurfaceTool, ThePolygon>(
       curve,
@@ -144,7 +169,7 @@ void IntCurveSurface_HInter::Perform(const TheCurve&   curve,
              double            v1,
              double            u2,
              double            v2) { this->PerformConicSurf(conic, c, s, u1, v1, u2, v2); },
-      [this, &aPolyhedron](const TheCurve&   c,
+      [this, &polyhedra](const TheCurve&   c,
                            const ThePolygon& p,
                            const TheSurface& s,
                            double            u1,
@@ -158,10 +183,18 @@ void IntCurveSurface_HInter::Perform(const TheCurve&   curve,
           this->InternalPerform(c, p, s, u1, v1, u2, v2);
           return;
         }
-        if (!aPolyhedron)
+        // A curve with several C2 intervals is intersected one interval at a time, each against
+        // the same UV bounds of the surface: sample the surface into its polyhedron once.
+        const ThePolyhedron* aPolyhedron = polyhedra.Find(u1, v1, u2, v2);
+        if (aPolyhedron == nullptr)
         {
-          aPolyhedron = IntCurveSurface_InterImpl::
-            MakePolyhedron<TheSurface, TheSurfaceTool, ThePolyhedron>(s, u1, v1, u2, v2);
+          aPolyhedron = &polyhedra.Add(
+            u1,
+            v1,
+            u2,
+            v2,
+            IntCurveSurface_InterImpl::MakePolyhedron<TheSurface, TheSurfaceTool, ThePolyhedron>(
+              s, u1, v1, u2, v2));
         }
         this->InternalPerform(c, p, s, *aPolyhedron, u1, v1, u2, v2);
       },

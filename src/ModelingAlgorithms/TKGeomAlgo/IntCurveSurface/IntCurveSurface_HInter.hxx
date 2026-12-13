@@ -24,6 +24,7 @@
 #include <NCollection_Array2.hxx>
 #include <NCollection_Array1.hxx>
 
+class IntCurveSurface_PolyhedronCache;
 class IntCurveSurface_TheHCurveTool;
 class Adaptor3d_HSurfaceTool;
 class IntCurveSurface_ThePolygonOfHInter;
@@ -90,6 +91,14 @@ public:
                                const occ::handle<Adaptor3d_Surface>&        Surface,
                                const IntCurveSurface_ThePolyhedronOfHInter& Polyhedron);
 
+  //! Compute the Intersection between the curve and the surface, as
+  //! Perform(Curve, Surface) does, taking the polyhedra the surface is
+  //! sampled into from the cache, and adding those it doesn't have.
+  //! The cache must only be used with this surface.
+  Standard_EXPORT void Perform(const occ::handle<Adaptor3d_Curve>&   Curve,
+                               const occ::handle<Adaptor3d_Surface>& Surface,
+                               IntCurveSurface_PolyhedronCache&      Polyhedra);
+
 protected:
   //! Compute the Intersection between the curve and the
   //! surface
@@ -99,6 +108,16 @@ protected:
                                const double                          V0,
                                const double                          U1,
                                const double                          V1);
+
+  //! Compute the Intersection between the curve and the surface within the
+  //! given bounds, with the polyhedra of the cache
+  Standard_EXPORT void Perform(const occ::handle<Adaptor3d_Curve>&   Curve,
+                               const occ::handle<Adaptor3d_Surface>& Surface,
+                               const double                          U0,
+                               const double                          V0,
+                               const double                          U1,
+                               const double                          V1,
+                               IntCurveSurface_PolyhedronCache&      Polyhedra);
 
   Standard_EXPORT void InternalPerformCurveQuadric(const occ::handle<Adaptor3d_Curve>&   Curve,
                                                    const occ::handle<Adaptor3d_Surface>& Surface);

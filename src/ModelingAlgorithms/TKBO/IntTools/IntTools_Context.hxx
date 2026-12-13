@@ -33,6 +33,7 @@ class GeomAPI_ProjectPointOnCurve;
 class TopoDS_Edge;
 class Geom_Curve;
 class IntTools_SurfaceRangeLocalizeData;
+class IntCurveSurface_PolyhedronCache;
 class BRepClass3d_SolidClassifier;
 class TopoDS_Solid;
 class Geom2dHatch_Hatcher;
@@ -74,6 +75,10 @@ public:
   //! Returns a reference to surface localization data
   //! for given face
   Standard_EXPORT IntTools_SurfaceRangeLocalizeData& SurfaceData(const TopoDS_Face& aF);
+
+  //! Returns a reference to the polyhedra the surface of the given face is sampled
+  //! into to intersect it with curves
+  Standard_EXPORT IntCurveSurface_PolyhedronCache& SurfacePolyhedra(const TopoDS_Face& aF);
 
   //! Returns a reference to solid classifier
   //! for given solid
@@ -258,6 +263,8 @@ protected:
   // clang-format on
   int    myCreateFlag;
   double myPOnSTolerance;
+  NCollection_DataMap<TopoDS_Shape, IntCurveSurface_PolyhedronCache*, TopTools_ShapeMapHasher>
+    myPolyhedraMap;
 
 private:
   //! Clears map of already cached projectors.
