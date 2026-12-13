@@ -971,6 +971,23 @@ double GeomAdaptor_Surface::VPeriod() const
   return mySurface->VPeriod();
 }
 
+namespace
+{
+//! Number of spans of a B-spline surface whose caches an adaptor keeps.
+constexpr int THE_MAX_SPAN_CACHES = 40;
+
+//! The cache of one span of a B-spline surface, linked to those of the spans used before it.
+//! An adaptor's cache is the head of such a list, the most recently used span first, so points
+//! taken in any order don't rebuild the cache of a span they come back to.
+class SpanCache : public BSplSLib_Cache
+{
+public:
+  using BSplSLib_Cache::BSplSLib_Cache;
+
+  occ::handle<SpanCache> Next;
+};
+} // namespace
+
 //=================================================================================================
 
 void GeomAdaptor_Surface::RebuildCache(const double theU, const double theV) const
@@ -1002,15 +1019,51 @@ void GeomAdaptor_Surface::RebuildCache(const double theU, const double theV) con
     // Create cache for B-spline
     auto&       aBSplData = std::get<BSplineData>(mySurfaceData);
     const auto& aBSpl     = aBSplData.Surface;
-    if (aBSplData.Cache.IsNull())
+
+    // Look for the span among those already cached, remembering the last one and its predecessor
+    SpanCache* aHead     = static_cast<SpanCache*>(aBSplData.Cache.get());
+    SpanCache* aPrevious = nullptr;
+    SpanCache* aCurrent  = aHead;
+    int        aNbCaches = aHead != nullptr ? 1 : 0;
+    bool       isFound   = false;
+    while (aCurrent != nullptr)
     {
-      aBSplData.Cache = new BSplSLib_Cache(aBSpl->UDegree(),
-                                           aBSpl->IsUPeriodic(),
-                                           aBSpl->UKnotSequence(),
-                                           aBSpl->VDegree(),
-                                           aBSpl->IsVPeriodic(),
-                                           aBSpl->VKnotSequence(),
-                                           aBSpl->Weights());
+      isFound = aCurrent->IsCacheValid(theU, theV);
+      if (isFound || aCurrent->Next.IsNull())
+      {
+        break;
+      }
+      aPrevious = aCurrent;
+      aCurrent  = aCurrent->Next.get();
+      ++aNbCaches;
+    }
+
+    if (isFound || aNbCaches >= THE_MAX_SPAN_CACHES)
+    {
+      // Move the span's cache, or the least recently used one, to the head
+      if (aPrevious != nullptr)
+      {
+        const occ::handle<SpanCache> aMoved = aPrevious->Next;
+        aPrevious->Next                     = aMoved->Next;
+        aMoved->Next                        = aHead;
+        aBSplData.Cache                     = aMoved;
+      }
+      if (isFound)
+      {
+        return;
+      }
+    }
+    else
+    {
+      const occ::handle<SpanCache> aNew = new SpanCache(aBSpl->UDegree(),
+                                                        aBSpl->IsUPeriodic(),
+                                                        aBSpl->UKnotSequence(),
+                                                        aBSpl->VDegree(),
+                                                        aBSpl->IsVPeriodic(),
+                                                        aBSpl->VKnotSequence(),
+                                                        aBSpl->Weights());
+      aNew->Next                        = aHead;
+      aBSplData.Cache                   = aNew;
     }
     aBSplData.Cache->BuildCache(theU,
                                 theV,

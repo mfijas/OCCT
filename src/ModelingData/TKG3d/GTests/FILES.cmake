@@ -14,6 +14,7 @@ set(OCCT_TKG3d_GTests_FILES
   Geom_Plane_Test.cxx
   Geom_SurfaceEval_Test.cxx
   GeomAdaptor_Curve_Test.cxx
+  GeomAdaptor_Surface_Test.cxx
   GeomEval_AHTBezierCurve_Test.cxx
   GeomEval_AHTBezierSurface_Test.cxx
   GeomEval_CircularHelicoidSurface_Test.cxx
