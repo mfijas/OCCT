@@ -16,7 +16,9 @@
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 
 #include <BRep_Builder.hxx>
+#include <BRep_TEdge.hxx>
 #include <BRep_Tool.hxx>
+#include <BRep_TVertex.hxx>
 #include <BRepLib.hxx>
 #include <BRepTopAdaptor_TopolTool.hxx>
 #include <GC_MakeCircle.hxx>
@@ -51,6 +53,7 @@
 #include <ShapeAnalysis_Edge.hxx>
 #include <ShapeAnalysis_WireOrder.hxx>
 #include <ShapeAnalysis_Surface.hxx>
+#include <ShapeBuild_Edge.hxx>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeConstruct_ProjectCurveOnSurface.hxx>
 #include <ShapeFix_Face.hxx>
@@ -4512,11 +4515,82 @@ void ShapeUpgrade_UnifySameDomain::UnifyEdges()
   myShape = myContext->Apply(myShape);
 }
 
+//=======================================================================
+// function : StoreTolerances
+// purpose  : Stores the tolerances of the vertices and edges of the shape
+//=======================================================================
+static void StoreTolerances(
+  const TopoDS_Shape&                                                        theShape,
+  NCollection_IndexedDataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>& theTolerances)
+{
+  for (TopExp_Explorer anExp(theShape, TopAbs_VERTEX); anExp.More(); anExp.Next())
+  {
+    theTolerances.Add(anExp.Current(), BRep_Tool::Tolerance(TopoDS::Vertex(anExp.Current())));
+  }
+  for (TopExp_Explorer anExp(theShape, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    theTolerances.Add(anExp.Current(), BRep_Tool::Tolerance(TopoDS::Edge(anExp.Current())));
+  }
+}
+
+//=======================================================================
+// function : RestoreTolerances
+// purpose  : Gives the vertices and edges whose tolerances have been raised their stored
+//            tolerances back, replacing them in the context by copies with the raised ones.
+//            Returns true if there are such shapes.
+//=======================================================================
+static bool RestoreTolerances(
+  const NCollection_IndexedDataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>& theTolerances,
+  const occ::handle<ShapeBuild_ReShape>&                                           theContext)
+{
+  bool isRestored = false;
+  for (int i = 1; i <= theTolerances.Extent(); ++i)
+  {
+    const TopoDS_Shape& aShape     = theTolerances.FindKey(i);
+    const double        aTolerance = theTolerances(i);
+    TopoDS_Shape        aCopy;
+    if (aShape.ShapeType() == TopAbs_VERTEX)
+    {
+      const TopoDS_Vertex& aVertex = TopoDS::Vertex(aShape);
+      if (BRep_Tool::Tolerance(aVertex) <= aTolerance)
+      {
+        continue;
+      }
+      aCopy = aVertex.EmptyCopied();
+      occ::down_cast<BRep_TVertex>(aVertex.TShape())->Tolerance(aTolerance);
+    }
+    else
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(aShape);
+      if (BRep_Tool::Tolerance(anEdge) <= aTolerance)
+      {
+        continue;
+      }
+      aCopy = ShapeBuild_Edge().Copy(anEdge, false);
+      occ::down_cast<BRep_TEdge>(anEdge.TShape())->Tolerance(aTolerance);
+    }
+    if (!theContext->IsRecorded(aShape))
+    {
+      theContext->Replace(aShape, aCopy);
+    }
+    isRestored = true;
+  }
+  return isRestored;
+}
+
 //=================================================================================================
 
 void ShapeUpgrade_UnifySameDomain::Build()
 {
   TopExp::MapShapesAndAncestors(myInitShape, TopAbs_EDGE, TopAbs_FACE, myEFmap);
+
+  // Fixing the changed faces raises tolerances in place, also on the edges and vertices
+  // the result still shares with the input, which must stay as it was in the safe mode.
+  NCollection_IndexedDataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> anInputTolerances;
+  if (mySafeInputMode)
+  {
+    StoreTolerances(myInitShape, anInputTolerances);
+  }
 
   if (myUnifyFaces)
   {
@@ -4525,6 +4599,11 @@ void ShapeUpgrade_UnifySameDomain::Build()
   if (myUnifyEdges)
   {
     UnifyEdges();
+  }
+
+  if (RestoreTolerances(anInputTolerances, myContext))
+  {
+    myShape = myContext->Apply(myShape);
   }
 
   // Fill the history of modifications during the operation

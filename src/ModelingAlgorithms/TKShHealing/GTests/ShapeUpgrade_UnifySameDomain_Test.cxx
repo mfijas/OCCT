@@ -15,11 +15,13 @@
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom2d_Line.hxx>
 #include <gp_Dir2d.hxx>
@@ -588,4 +590,68 @@ TEST(ShapeUpgrade_UnifySameDomainTest, MissingSourcePCurveDuringTransformation)
   const TopoDS_Shape& aResult = aUnifier.Shape();
   ASSERT_FALSE(aResult.IsNull());
   EXPECT_EQ(countFaces(aResult), 2);
+}
+
+// Test that fixing the faces whose edges were merged doesn't raise the tolerances of the input's
+// edges and vertices in the safe input mode, only of their copies in the result.
+TEST(ShapeUpgrade_UnifySameDomainTest, SafeInputModeKeepsInputTolerances)
+{
+  // An L of three boxes, its coplanar faces merged but not its collinear edges.
+  const TopoDS_Shape aBox1 = BRepPrimAPI_MakeBox(gp_Pnt(0., 0., 0.), 10., 10., 10.).Shape();
+  const TopoDS_Shape aBox2 = BRepPrimAPI_MakeBox(gp_Pnt(10., 0., 0.), 10., 10., 10.).Shape();
+  const TopoDS_Shape aBox3 = BRepPrimAPI_MakeBox(gp_Pnt(10., 0., 10.), 10., 10., 10.).Shape();
+  const TopoDS_Shape aPair = BRepAlgoAPI_Fuse(aBox1, aBox2).Shape();
+
+  ShapeUpgrade_UnifySameDomain aFaceUnifier(BRepAlgoAPI_Fuse(aPair, aBox3).Shape(),
+                                            false,
+                                            true,
+                                            false);
+  aFaceUnifier.Build();
+  const TopoDS_Shape anInput = aFaceUnifier.Shape();
+  ASSERT_EQ(countFaces(anInput), 8);
+
+  // Bow the 3D curve of an edge out of the L-shaped face by more than its tolerance says: the
+  // one from (10, 0, 10) to (10, 0, 20), which doesn't touch an edge that will be merged.
+  constexpr double aDeviation = 0.01;
+  BRep_Builder     aBuilder;
+  TopoDS_Edge      anEdge;
+  for (TopExp_Explorer anExp(anInput, TopAbs_EDGE); anExp.More() && anEdge.IsNull(); anExp.Next())
+  {
+    const TopoDS_Edge&            aCurrent = TopoDS::Edge(anExp.Current());
+    double                        aFirst   = 0.;
+    double                        aLast    = 0.;
+    const occ::handle<Geom_Curve> aCurve   = BRep_Tool::Curve(aCurrent, aFirst, aLast);
+    const gp_Pnt                  aMiddle  = aCurve->Value(0.5 * (aFirst + aLast));
+    if (aMiddle.Distance(gp_Pnt(10., 0., 15.)) > Precision::Confusion())
+    {
+      continue;
+    }
+    anEdge = aCurrent;
+    NCollection_Array1<gp_Pnt> aPoles(1, 3);
+    aPoles(1) = aCurve->Value(aFirst);
+    aPoles(2) = aMiddle.Translated(gp_Vec(0., -2. * aDeviation, 0.));
+    aPoles(3) = aCurve->Value(aLast);
+    NCollection_Array1<double> aKnots(1, 2);
+    aKnots(1) = aFirst;
+    aKnots(2) = aLast;
+    NCollection_Array1<int> aMults(1, 2);
+    aMults.Init(3);
+    aBuilder.UpdateEdge(anEdge,
+                        new Geom_BSplineCurve(aPoles, aKnots, aMults, 2),
+                        Precision::Confusion());
+    aBuilder.Range(anEdge, aFirst, aLast);
+  }
+  ASSERT_FALSE(anEdge.IsNull());
+  const double anEdgeTolerance  = BRep_Tool::Tolerance(anEdge);
+  const double aVertexTolerance = BRep_Tool::MaxTolerance(anInput, TopAbs_VERTEX);
+  ASSERT_LT(aVertexTolerance, aDeviation / 2.);
+
+  ShapeUpgrade_UnifySameDomain aUnifier(anInput, true, false, true);
+  aUnifier.SetSafeInputMode(true);
+  aUnifier.Build();
+
+  EXPECT_GE(BRep_Tool::MaxTolerance(aUnifier.Shape(), TopAbs_VERTEX), aDeviation * 0.99);
+  EXPECT_GE(BRep_Tool::MaxTolerance(aUnifier.Shape(), TopAbs_EDGE), aDeviation * 0.99);
+  EXPECT_DOUBLE_EQ(BRep_Tool::Tolerance(anEdge), anEdgeTolerance);
+  EXPECT_DOUBLE_EQ(BRep_Tool::MaxTolerance(anInput, TopAbs_VERTEX), aVertexTolerance);
 }
