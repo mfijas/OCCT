@@ -93,10 +93,28 @@ TEST(IntCurveSurface_HInterTest, SharedPolyhedra_SamePoints)
                 1.e-6);
     }
     aNbPoints += anAlone.NbPoints();
+
+    // The patches of the surface intersected apart can't share a polyhedron: together they must
+    // have as many points, or a polyhedron was taken for the bounds of another.
+    int aNbOfPatches = 0;
+    for (int aPatch = 0; aPatch < 4; ++aPatch)
+    {
+      const double                         aU     = 0.5 * (aPatch / 2);
+      const double                         aV     = 0.5 * (aPatch % 2);
+      const occ::handle<Adaptor3d_Surface> aPiece =
+        new GeomAdaptor_Surface(wavySurface(), aU, aU + 0.5, aV, aV + 0.5);
+      IntCurveSurface_HInter anApart;
+      anApart.Perform(aCurve, aPiece);
+      ASSERT_TRUE(anApart.IsDone());
+      aNbOfPatches += anApart.NbPoints();
+    }
+    EXPECT_EQ(aNbOfPatches, aShared.NbPoints());
   }
   EXPECT_GT(aNbPoints, 0);
 
   // One polyhedron for each C2 interval of the surface, for the bounds of that interval
   EXPECT_NE(aPolyhedra.Find(0.0, 0.0, 0.5, 0.5), nullptr);
+  EXPECT_NE(aPolyhedra.Find(0.0, 0.5, 0.5, 1.0), nullptr);
+  EXPECT_NE(aPolyhedra.Find(0.0, 0.0, 0.5, 0.5), aPolyhedra.Find(0.0, 0.5, 0.5, 1.0));
   EXPECT_EQ(aPolyhedra.Find(0.0, 0.0, 1.0, 1.0), nullptr);
 }
