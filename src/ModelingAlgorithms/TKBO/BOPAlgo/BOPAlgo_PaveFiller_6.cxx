@@ -977,6 +977,26 @@ void BOPAlgo_PaveFiller::MakeBlocks(const Message_ProgressRange& theRange)
             {
               aTolNew = aNC.Tolerance(); // use real tolerance of intersection
             }
+            // Where the edge shares a vertex with the curve, its distance to the curve has not been
+            // measured: the vertex covers it. The edge has to lie on the other face over its whole
+            // length, or UpdateExistingPaveBlocks() refuses it, and the face is left without both
+            // the section edge and the existing one.
+            GeomAPI_ProjectPointOnCurve& aProjector = myContext->ProjPC(aE);
+            const double                 aTEnds[2]  = {aT1, aT2};
+            const TopoDS_Vertex*         aVEnds[2]  = {&aV1, &aV2};
+            for (int iEnd = 0; iEnd < 2; ++iEnd)
+            {
+              aProjector.Perform(aIC.Curve()->Value(aTEnds[iEnd]));
+              if (aProjector.NbPoints() == 0)
+              {
+                continue;
+              }
+              const double aDistEnd = aProjector.LowerDistance();
+              if (aDistEnd > aTolNew && aDistEnd <= BRep_Tool::Tolerance(*aVEnds[iEnd]))
+              {
+                aTolNew = aDistEnd;
+              }
+            }
             if (aTolNew > aTolE)
             {
               UpdateEdgeTolerance(nE, aTolNew);

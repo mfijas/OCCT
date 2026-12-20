@@ -22,6 +22,7 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -32,11 +33,14 @@
 #include <Geom2d_Line.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <Geom_Surface.hxx>
+#include <gp.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Elips.hxx>
 #include <gp_Pnt.hxx>
 #include <GProp_GProps.hxx>
+#include <NCollection_List.hxx>
 #include <Precision.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <TopExp_Explorer.hxx>
@@ -394,4 +398,62 @@ TEST_F(BOPAlgo_PaveFillerTest, SectionCurveEndingOnEdgeOfFace)
   const double aFused = aVolume(aLeg) + aVolume(aBar) - aCommon;
   EXPECT_NEAR(aVolume(BRepAlgoAPI_Fuse(aLeg, aBar).Shape()), aFused, 1.0e-3);
   EXPECT_NEAR(aVolume(BRepAlgoAPI_Fuse(aBar, aLeg).Shape()), aFused, 1.0e-3);
+}
+
+// A block whose flat top runs tangentially into a round, cut by a rod, its seam in the plane of the
+// top, and by a drum that crosses the seam 5e-3 past the round's start. There the round is still
+// within 4e-6 of the seam, so the round's curve with the rod splits at the drum's vertex, and its
+// last piece is taken for the seam's. That piece was compared at its middle only, then refused by
+// the round as too far away at its end: the round got neither edge, and the cut removed nothing.
+TEST_F(BOPAlgo_PaveFillerTest, SectionPieceReplacedBySeamThatLeavesTheFace)
+{
+  const double aRound = 3.4;
+  const double aDepth = 13.6;
+  const gp_Pnt aPnts[5] = {gp_Pnt(0.0, 0.0, 0.0),
+                           gp_Pnt(-aRound, 0.0, -aRound),
+                           gp_Pnt(-aRound, 0.0, -aDepth),
+                           gp_Pnt(30.0, 0.0, -aDepth),
+                           gp_Pnt(30.0, 0.0, 0.0)};
+  const gp_Circ aCircle(gp_Ax2(gp_Pnt(0.0, 0.0, -aRound), gp_Dir(0.0, -1.0, 0.0)), aRound);
+  BRepBuilderAPI_MakeWire aProfile(BRepBuilderAPI_MakeEdge(aCircle, aPnts[0], aPnts[1]).Edge());
+  for (int i = 1; i < 5; ++i)
+  {
+    aProfile.Add(BRepBuilderAPI_MakeEdge(aPnts[i], aPnts[(i + 1) % 5]).Edge());
+  }
+  const TopoDS_Face  aSide  = BRepBuilderAPI_MakeFace(aProfile.Wire()).Face();
+  const TopoDS_Shape aBlock = BRepPrimAPI_MakePrism(aSide, gp_Vec(0.0, 40.0, 0.0)).Shape();
+
+  const double       aRodRadius = 3.2;
+  const gp_Ax2       aRodAxes(gp_Pnt(-10.0, 20.0, 0.0), gp::DX(), gp::DY());
+  const TopoDS_Shape aRod = BRepPrimAPI_MakeCylinder(aRodAxes, aRodRadius, 18.0).Shape();
+
+  const double aDrumRadius = 13.6;
+  const double aGap        = 0.005;
+  const double aDrumX = -aGap - std::sqrt(aDrumRadius * aDrumRadius - aRodRadius * aRodRadius);
+  const gp_Ax2       aDrumAxes(gp_Pnt(aDrumX, 20.0, -5.0), gp::DZ());
+  const TopoDS_Shape aDrum = BRepPrimAPI_MakeCylinder(aDrumAxes, aDrumRadius, 10.0).Shape();
+
+  const auto aVolume = [](const TopoDS_Shape& theShape) {
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(theShape, aProps, 1.0e-6);
+    return aProps.Mass();
+  };
+  const double anOneByOne =
+    aVolume(BRepAlgoAPI_Cut(BRepAlgoAPI_Cut(aBlock, aRod).Shape(), aDrum).Shape());
+  EXPECT_NEAR(anOneByOne, 17743.968, 1.0e-2);
+
+  for (const bool isRodFirst : {true, false})
+  {
+    NCollection_List<TopoDS_Shape> anArguments, aTools;
+    anArguments.Append(aBlock);
+    aTools.Append(isRodFirst ? aRod : aDrum);
+    aTools.Append(isRodFirst ? aDrum : aRod);
+    BRepAlgoAPI_Cut aCut;
+    aCut.SetArguments(anArguments);
+    aCut.SetTools(aTools);
+    aCut.Build();
+    ASSERT_TRUE(aCut.IsDone());
+    EXPECT_TRUE(BRepCheck_Analyzer(aCut.Shape()).IsValid());
+    EXPECT_NEAR(aVolume(aCut.Shape()), anOneByOne, 1.0e-3);
+  }
 }
