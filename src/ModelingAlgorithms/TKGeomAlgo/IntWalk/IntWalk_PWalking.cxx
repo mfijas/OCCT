@@ -31,6 +31,8 @@
 #include <StdFail_NotDone.hxx>
 #include <NCollection_Array1.hxx>
 
+#include <array>
+
 //==================================================================================
 // function : ComputePasInit
 // purpose  : estimate of max step : To avoid abrupt changes during change of isos
@@ -213,6 +215,55 @@ static bool AdjustToDomain(const int           theNbElem,
 
   return aRetVal;
 }
+
+namespace
+{
+//! Puts the bounds of the walking domain back when a line is done:
+//! TestDeflection() can move one to the border of a surface where the surfaces touch there.
+class BoundsKeeper
+{
+public:
+  BoundsKeeper(const std::array<double*, 8>& theBounds)
+      : myBounds(theBounds)
+  {
+    for (size_t i = 0; i < myBounds.size(); ++i)
+    {
+      myValues[i] = *myBounds[i];
+    }
+  }
+
+  ~BoundsKeeper()
+  {
+    for (size_t i = 0; i < myBounds.size(); ++i)
+    {
+      *myBounds[i] = myValues[i];
+    }
+  }
+
+  BoundsKeeper(const BoundsKeeper&)            = delete;
+  BoundsKeeper& operator=(const BoundsKeeper&) = delete;
+
+private:
+  std::array<double*, 8> myBounds;
+  std::array<double, 8>  myValues;
+};
+
+//! Returns true if the normals of the surfaces at the point are parallel within 0.8 degrees.
+bool areNormalsParallel(const Adaptor3d_Surface& theSurf1,
+                        const Adaptor3d_Surface& theSurf2,
+                        const IntSurf_PntOn2S&   thePoint)
+{
+  double aU1, aV1, aU2, aV2;
+  thePoint.Parameters(aU1, aV1, aU2, aV2);
+  gp_Pnt aPnt;
+  gp_Vec aDU1, aDV1, aDU2, aDV2;
+  theSurf1.D1(aU1, aV1, aPnt, aDU1, aDV1);
+  theSurf2.D1(aU2, aV2, aPnt, aDU2, aDV2);
+  const gp_Vec aN1 = aDU1.Crossed(aDV1), aN2 = aDU2.Crossed(aDV2);
+  const double aDot = aN1.Dot(aN2);
+  return aDot * aDot > 0.9998 * aN1.SquareMagnitude() * aN2.SquareMagnitude();
+}
+} // namespace
 
 //=================================================================================================
 
@@ -764,6 +815,7 @@ void IntWalk_PWalking::Perform(const NCollection_Array1<double>& ParDep,
   IntImp_ConstIsoparametric  ChoixIso;
   // xt
   //
+  const BoundsKeeper aBoundsKeeper({&Um1, &UM1, &Vm1, &VM1, &Um2, &UM2, &Vm2, &VM2});
   done = false;
   //
   // Caro1 and Caro2
@@ -3445,6 +3497,43 @@ IntWalk_StatusDeflection IntWalk_PWalking::TestDeflection(const IntImp_ConstIsop
   const gp_Dir& TgCourante = myIntersectionOn2S.Direction();
 
   const double aCosBetweenTangent = TgCourante.Dot(previousd);
+
+  //==================================================================================
+  //=========   S u r f a c e s   t o u c h i n g   a t   a   b o r d e r   ============
+  //==================================================================================
+  // Where the surfaces touch, several lines can cross at one point, and the direction of a
+  // line is reversed past it, as the cross product of the normals changes its sign. If such a
+  // point is on the border of a surface, the line ends there, but a step past the border can
+  // find a point of another line, or the reversed direction, taken below for an inflexion, makes
+  // the next, smaller step find one. So the domain is cut at the border, for TestArret() to
+  // end the line there. (It can be wider than the surface, if the surface is periodic.)
+  if (aCosBetweenTangent < 0.9)
+  {
+    double aPrev[4], aCurr[4];
+    previousPoint.Parameters(aPrev[0], aPrev[1], aPrev[2], aPrev[3]);
+    CurrentPoint.Parameters(aCurr[0], aCurr[1], aCurr[2], aCurr[3]);
+    const double aFirst[4]  = {Adaptor3d_HSurfaceTool::FirstUParameter(Caro1),
+                               Adaptor3d_HSurfaceTool::FirstVParameter(Caro1),
+                               Adaptor3d_HSurfaceTool::FirstUParameter(Caro2),
+                               Adaptor3d_HSurfaceTool::FirstVParameter(Caro2)};
+    const double aLast[4]   = {Adaptor3d_HSurfaceTool::LastUParameter(Caro1),
+                               Adaptor3d_HSurfaceTool::LastVParameter(Caro1),
+                               Adaptor3d_HSurfaceTool::LastUParameter(Caro2),
+                               Adaptor3d_HSurfaceTool::LastVParameter(Caro2)};
+    const double aReso[4]   = {ResoU1, ResoV1, ResoU2, ResoV2};
+    double*      aLower[4]  = {&Um1, &Vm1, &Um2, &Vm2};
+    double*      anUpper[4] = {&UM1, &VM1, &UM2, &VM2};
+    for (int i = 0; i < 4; ++i)
+    {
+      const bool isBelow = aPrev[i] > aFirst[i] && aCurr[i] < aFirst[i] - aReso[i];
+      const bool isAbove = aPrev[i] < aLast[i] && aCurr[i] > aLast[i] + aReso[i];
+      if ((isBelow || isAbove) && areNormalsParallel(*Caro1, *Caro2, CurrentPoint))
+      {
+        (isBelow ? *aLower[i] : *anUpper[i]) = isBelow ? aFirst[i] : aLast[i];
+        return IntWalk_OK;
+      }
+    }
+  }
 
   //==================================================================================
   //=========   R i s k   o f    i n f l e x i o n   p o i n t  ============

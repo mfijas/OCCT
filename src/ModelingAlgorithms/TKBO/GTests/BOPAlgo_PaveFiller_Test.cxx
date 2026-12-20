@@ -23,6 +23,7 @@
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -31,8 +32,12 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_Circle.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <Geom_Surface.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <GeomConvert.hxx>
 #include <gp.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
@@ -455,5 +460,80 @@ TEST_F(BOPAlgo_PaveFillerTest, SectionPieceReplacedBySeamThatLeavesTheFace)
     ASSERT_TRUE(aCut.IsDone());
     EXPECT_TRUE(BRepCheck_Analyzer(aCut.Shape()).IsValid());
     EXPECT_NEAR(aVolume(aCut.Shape()), anOneByOne, 1.0e-3);
+  }
+}
+
+// A disc and a bar of one thickness, rounded by one radius, the bar's rounds being B-splines. The
+// rounds touch where both run into the flat top, and two branches of their intersection cross
+// there, on a border of both faces. The walking line stepped past the border and went on along the
+// other branch, ended 6e-5 off the vertex and was lost: Fuse and Common were empty.
+TEST_F(BOPAlgo_PaveFillerTest, RoundsTouchingAtBorderOfFaces)
+{
+  struct Case
+  {
+    double DiscRadius, Height, Round, Width, X, YFirst, YLast, Common;
+  };
+
+  // In the first the step past the border is on the same branch, and the next one leaves it; in
+  // the second the step is past the border of the torus alone, and on the other branch already.
+  const Case aCases[] = {{51.8645, 12.6, 3.15, 12.6, -39.13, 10.0, 60.0, 4436.567},
+                         {42.1064, 15.9662, 5.7112, 45.5156, -35.784, -3.1317, 67.37, 27827.457}};
+
+  const auto aVolume = [](const TopoDS_Shape& theShape) {
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(theShape, aProps, 1.0e-6);
+    return aProps.Mass();
+  };
+
+  for (const Case& aCase : aCases)
+  {
+    const double       aRound = aCase.Round;
+    const TopoDS_Shape aDrum = BRepPrimAPI_MakeCylinder(aCase.DiscRadius, aCase.Height).Shape();
+
+    BRepFilletAPI_MakeFillet aFillet(aDrum);
+    for (TopExp_Explorer anExp(aDrum, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge&            anEdge = TopoDS::Edge(anExp.Current());
+      double                        aFirst = 0.0, aLast = 0.0;
+      const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(anEdge, aFirst, aLast);
+      if (!aCurve.IsNull() && aCurve->IsKind(STANDARD_TYPE(Geom_Circle)))
+      {
+        aFillet.Add(aRound, anEdge);
+      }
+    }
+    const TopoDS_Shape aDisc = aFillet.Shape();
+
+    const double aRight = aCase.X + aCase.Width - aRound, aLeft = aCase.X + aRound;
+    const double aTop = aCase.Height - aRound;
+    const gp_Pnt aCenters[4] = {gp_Pnt(aRight, aCase.YFirst, aTop),
+                                gp_Pnt(aLeft, aCase.YFirst, aTop),
+                                gp_Pnt(aLeft, aCase.YFirst, aRound),
+                                gp_Pnt(aRight, aCase.YFirst, aRound)};
+    const auto   aPoint      = [&](const int theCorner, const int theQuarter) {
+      const double anAngle = theQuarter * M_PI_2;
+      return aCenters[theCorner % 4].Translated(
+        gp_Vec(aRound * std::cos(anAngle), 0.0, aRound * std::sin(anAngle)));
+    };
+    BRepBuilderAPI_MakeWire aWire;
+    for (int i = 0; i < 4; ++i)
+    {
+      const occ::handle<Geom_Circle> aCircle =
+        new Geom_Circle(gp_Ax2(aCenters[i], gp_Dir(0.0, -1.0, 0.0), gp::DX()), aRound);
+      aWire.Add(
+        BRepBuilderAPI_MakeEdge(GeomConvert::CurveToBSplineCurve(
+                                  new Geom_TrimmedCurve(aCircle, i * M_PI_2, (i + 1) * M_PI_2),
+                                  Convert_QuasiAngular))
+          .Edge());
+      aWire.Add(BRepBuilderAPI_MakeEdge(aPoint(i, i + 1), aPoint(i + 1, i + 1)).Edge());
+    }
+    const TopoDS_Face  aSection = BRepBuilderAPI_MakeFace(aWire.Wire()).Face();
+    const TopoDS_Shape aBar =
+      BRepPrimAPI_MakePrism(aSection, gp_Vec(0.0, aCase.YLast - aCase.YFirst, 0.0)).Shape();
+
+    const TopoDS_Shape aFused  = BRepAlgoAPI_Fuse(aDisc, aBar).Shape();
+    const double       aCommon = aVolume(BRepAlgoAPI_Common(aDisc, aBar).Shape());
+    EXPECT_TRUE(BRepCheck_Analyzer(aFused).IsValid());
+    EXPECT_NEAR(aCommon, aCase.Common, 1.0e-2);
+    EXPECT_NEAR(aVolume(aFused) + aCommon, aVolume(aDisc) + aVolume(aBar), 1.0e-2);
   }
 }
