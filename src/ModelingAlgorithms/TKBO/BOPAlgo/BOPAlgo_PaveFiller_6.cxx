@@ -2305,6 +2305,38 @@ static void getBoundPaves(const BOPDS_DS* theDS, const BOPDS_Curve& theNC, int t
 
 //=================================================================================================
 
+// Returns true if the point lies on one of the edges of the face, within
+// the given tolerance and the tolerance of the edge.
+static bool isPointOnBoundary(const BOPDS_DS*                      theDS,
+                              const occ::handle<IntTools_Context>& theContext,
+                              const gp_Pnt&                        thePnt,
+                              const TopoDS_Face&                   theFace,
+                              const double                         theTol)
+{
+  Bnd_Box aBoxP;
+  aBoxP.Add(thePnt);
+  aBoxP.SetGap(theTol);
+
+  const NCollection_List<int>& aSubShapes = theDS->ShapeInfo(theDS->Index(theFace)).SubShapes();
+  for (NCollection_List<int>::Iterator anIt(aSubShapes); anIt.More(); anIt.Next())
+  {
+    const BOPDS_ShapeInfo& aSI = theDS->ShapeInfo(anIt.Value());
+    // degenerated edges are marked with the flag
+    if (aSI.ShapeType() != TopAbs_EDGE || aSI.HasFlag() || aSI.Box().IsOut(aBoxP))
+    {
+      continue;
+    }
+    double aT, aDist;
+    if (theContext->ComputePE(thePnt, theTol, TopoDS::Edge(aSI.Shape()), aT, aDist) == 0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
 void BOPAlgo_PaveFiller::PutBoundPaveOnCurve(const TopoDS_Face&     aF1,
                                              const TopoDS_Face&     aF2,
                                              BOPDS_Curve&           aNC,
@@ -2337,7 +2369,12 @@ void BOPAlgo_PaveFiller::PutBoundPaveOnCurve(const TopoDS_Face&     aF1,
         // if curve is closed, process only one bound
         continue;
       }
-      bool bVF = myContext->IsValidPointForFaces(aP[j], aF1, aF2, aTolR3D);
+      // The end may lie on the boundary of a face, where the classification of its
+      // projection, done without the tolerances of the edges, can put it outside.
+      bool bVF = (myContext->IsValidPointForFace(aP[j], aF1, aTolR3D)
+                  || isPointOnBoundary(myDS, myContext, aP[j], aF1, aTolR3D))
+                 && (myContext->IsValidPointForFace(aP[j], aF2, aTolR3D)
+                     || isPointOnBoundary(myDS, myContext, aP[j], aF2, aTolR3D));
       if (!bVF)
       {
         continue;

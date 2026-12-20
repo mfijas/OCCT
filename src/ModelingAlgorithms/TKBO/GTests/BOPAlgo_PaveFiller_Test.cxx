@@ -15,6 +15,8 @@
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -24,12 +26,15 @@
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <Geom_Surface.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Elips.hxx>
 #include <gp_Pnt.hxx>
 #include <GProp_GProps.hxx>
 #include <Precision.hxx>
@@ -349,4 +354,44 @@ TEST_F(BOPAlgo_PaveFillerTest, FuseConeWithRemovedPCurve_NullPCurveHandling)
     BRepAlgoAPI_Fuse    aFuser(aCone, aBoxMaker.Shape());
     EXPECT_TRUE(aFuser.IsDone());
   }
+}
+
+// A tilted bar and an upright leg whose sides are equally wide, the leg ending on a section of
+// the bar. The sides meet in two ellipses that cross at two points of the leg's end, only one of
+// which has a vertex. The end of a section curve at the other lay 5e-8 off the leg's edge, was
+// taken for a point outside the face, and the whole curve was lost: Fuse and Common were empty.
+TEST_F(BOPAlgo_PaveFillerTest, SectionCurveEndingOnEdgeOfFace)
+{
+  const double aRadius = 2.5;
+  const double anAngle = 8.1 * M_PI / 180.0;
+  const gp_Dir aDir(0.0, std::sin(anAngle), std::cos(anAngle));
+  const gp_Pnt aStart = gp_Pnt(0.0, 0.0, 0.0).Translated(gp_Vec(aDir) * -12.0);
+  const TopoDS_Shape aBar = BRepPrimAPI_MakeCylinder(gp_Ax2(aStart, aDir), aRadius, 13.0).Shape();
+
+  const gp_Elips     anEllipse(gp_Ax2(gp_Pnt(0.0, 0.0, -8.0), gp::DZ(), gp::DX()),
+                               aRadius,
+                               aRadius * std::cos(anAngle));
+  const TopoDS_Edge  anEdge  = BRepBuilderAPI_MakeEdge(anEllipse).Edge();
+  const TopoDS_Wire  aWire   = BRepBuilderAPI_MakeWire(anEdge).Wire();
+  const TopoDS_Face  aBottom = BRepBuilderAPI_MakeFace(aWire).Face();
+  const TopoDS_Shape aPrism  = BRepPrimAPI_MakePrism(aBottom, gp_Vec(0.0, 0.0, 20.0)).Shape();
+
+  // cut the leg's top with the plane square to the bar
+  const gp_Ax2       anAxes(gp_Pnt(0.0, 0.0, 0.0), aDir);
+  const gp_Pnt       aCorner = anAxes.Location().Translated(gp_Vec(anAxes.XDirection()) * -20.0
+                                                      + gp_Vec(anAxes.YDirection()) * -20.0);
+  const TopoDS_Shape aBlock =
+    BRepPrimAPI_MakeBox(gp_Ax2(aCorner, aDir, anAxes.XDirection()), 40.0, 40.0, 40.0).Shape();
+  const TopoDS_Shape aLeg = BRepAlgoAPI_Cut(aPrism, aBlock).Shape();
+
+  const auto aVolume = [](const TopoDS_Shape& theShape) {
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(theShape, aProps, 1.0e-6);
+    return aProps.Mass();
+  };
+  const double aCommon = aVolume(BRepAlgoAPI_Common(aLeg, aBar).Shape());
+  EXPECT_NEAR(aCommon, 134.386, 1.0e-2);
+  const double aFused = aVolume(aLeg) + aVolume(aBar) - aCommon;
+  EXPECT_NEAR(aVolume(BRepAlgoAPI_Fuse(aLeg, aBar).Shape()), aFused, 1.0e-3);
+  EXPECT_NEAR(aVolume(BRepAlgoAPI_Fuse(aBar, aLeg).Shape()), aFused, 1.0e-3);
 }
