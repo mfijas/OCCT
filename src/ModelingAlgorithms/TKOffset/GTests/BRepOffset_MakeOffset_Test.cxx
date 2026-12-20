@@ -25,11 +25,15 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <Geom_Circle.hxx>
 #include <Geom_Ellipse.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
+#include <GProp_GProps.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Elips.hxx>
@@ -1026,4 +1030,79 @@ TEST(BRepOffset_MakeOffsetTest, ThickSolid_CircleToOctagonLoft)
 
   // Octagon is closer to a circle, corners are less sharp
   EXPECT_TRUE(aThickMaker.IsDone()) << "ThickSolid on circle-to-octagon loft failed.";
+}
+
+//=================================================================================================
+// Two faces that meet along several edges: a half cylinder lying on a plane meets it along two
+// lines, and each of them has its own section between the offset faces.
+//=================================================================================================
+
+static double OffsetVolume(const TopoDS_Shape& theShape, const double theOffset)
+{
+  BRepOffset_MakeOffset
+    anOffset(theShape, theOffset, 1.e-6, BRepOffset_Skin, false, false, GeomAbs_Arc);
+  if (!anOffset.IsDone() || anOffset.Shape().IsNull())
+  {
+    return 0.;
+  }
+  EXPECT_TRUE(BRepCheck_Analyzer(anOffset.Shape()).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(anOffset.Shape(), aProps, 1.e-7);
+  return std::abs(aProps.Mass());
+}
+
+TEST(BRepOffset_MakeOffsetTest, HalfCylinderOnPlaneKeepsBothLines)
+{
+  const double aR = 0.5, aLen = 2.2, aD = 0.1;
+  const double aX = 25., aY = 14.3, aZ = 3.9;
+
+  BRepAlgoAPI_Fuse aFuse(
+    BRepPrimAPI_MakeBox(aX, aY, aZ).Shape(),
+    BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10., 2., aZ), gp::DY(), gp::DX()), aR, aLen).Shape());
+  aFuse.SimplifyResult();
+  TopExp_Explorer aSolid(aFuse.Shape(), TopAbs_SOLID);
+  ASSERT_TRUE(aSolid.More());
+
+  // The rounded box, and over it the rounded cylinder cut by the raised plane: a disc's segment
+  // above the plane, of radius aR + aD along the cylinder, rounded off past its ends.
+  const auto aSegment = [aD](const double theR) {
+    return theR * theR * std::acos(aD / theR) - aD * std::sqrt(theR * theR - aD * aD);
+  };
+  const int    aNb  = 20000;
+  const double aDA  = M_PI / 2. / aNb;
+  double       aCap = 0.;
+  for (int i = 0; i < aNb; ++i)
+  {
+    const double aC = std::cos((i + 0.5) * aDA);
+    aCap += aSegment(aR + aD * aC) * aD * aC * aDA;
+  }
+  const double aBox = aX * aY * aZ + 2. * (aX * aY + aY * aZ + aZ * aX) * aD
+                      + M_PI * aD * aD * (aX + aY + aZ) + 4. / 3. * M_PI * aD * aD * aD;
+  const double aBump = aLen * aSegment(aR + aD) + 2. * aCap;
+  EXPECT_NEAR(OffsetVolume(aSolid.Current(), aD), aBox + aBump, 1.e-4);
+}
+
+TEST(BRepOffset_MakeOffsetTest, HalfCylinderAcrossRailOntoPlane)
+{
+  // The half cylinder runs from a rail with a sloping side onto the plane, so that it also parts
+  // the edge between the slope and the plane in two.
+  BRepBuilderAPI_MakePolygon aSection;
+  aSection.Add(gp_Pnt(0., -7.15, 0.));
+  aSection.Add(gp_Pnt(0., 7.15, 0.));
+  aSection.Add(gp_Pnt(0., 7.15, 3.9));
+  aSection.Add(gp_Pnt(0., -6.25, 3.9));
+  aSection.Add(gp_Pnt(0., -7.15, 4.8));
+  aSection.Close();
+  const TopoDS_Shape aBar =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aSection.Wire()).Face(), gp_Vec(25., 0., 0.))
+      .Shape();
+  const gp_Ax2 anAxes(gp_Pnt(10., -7.15, 3.9), gp::DY(), gp::DX());
+
+  BRepAlgoAPI_Fuse aFuse(aBar, BRepPrimAPI_MakeCylinder(anAxes, 0.5, 2.2).Shape());
+  aFuse.SimplifyResult();
+  TopExp_Explorer aSolid(aFuse.Shape(), TopAbs_SOLID);
+  ASSERT_TRUE(aSolid.More());
+
+  // Measured on the result, whose faces and inside were checked by their distance to the solid
+  EXPECT_NEAR(OffsetVolume(aSolid.Current(), 0.1), 1511.8639, 1.e-3);
 }

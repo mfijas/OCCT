@@ -90,6 +90,19 @@ public:
                                       const TopoDS_Face&              RefFace1,
                                       const TopoDS_Face&              RefFace2);
 
+  //! Computes the Section between <F1> and <F2> as above, keeping
+  //! for each edge of <theRefEdges>, the edges shared by <theRefFace1>
+  //! and <theRefFace2>, the section nearest to it. With no edge given
+  //! the whole section is kept.
+  Standard_EXPORT static void Inter3D(const TopoDS_Face&                    F1,
+                                      const TopoDS_Face&                    F2,
+                                      NCollection_List<TopoDS_Shape>&       LInt1,
+                                      NCollection_List<TopoDS_Shape>&       LInt2,
+                                      const TopAbs_State                    Side,
+                                      const NCollection_List<TopoDS_Shape>& theRefEdges,
+                                      const TopoDS_Face&                    theRefFace1,
+                                      const TopoDS_Face&                    theRefFace2);
+
   //! Find if the edges <Edges> of the face <F2> are on
   //! the face <F1>.
   //! Set in <LInt1> <LInt2> the updated edges.

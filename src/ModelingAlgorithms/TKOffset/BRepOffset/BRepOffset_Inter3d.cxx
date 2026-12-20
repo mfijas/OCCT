@@ -253,6 +253,37 @@ void BRepOffset_Inter3d::FaceInter(const TopoDS_Face&    F1,
   Store(F1, F2, LInt1, LInt2);
 }
 
+//=======================================================================
+// function : SharedEdges
+// purpose  : Returns <theE> and the other edges where the faces <theF1> and
+//            <theF2> meet with the same concavity.
+//=======================================================================
+
+static NCollection_List<TopoDS_Shape> SharedEdges(const TopoDS_Edge&        theE,
+                                                  const TopoDS_Face&        theF1,
+                                                  const TopoDS_Face&        theF2,
+                                                  const BRepOffset_Analyse& theAnalyse)
+{
+  const ChFiDS_TypeOfConcavity   aType = theAnalyse.Type(theE).First().Type();
+  NCollection_List<TopoDS_Shape> aLE, aShared;
+  aLE.Append(theE);
+  BRepOffset_Tool::FindCommonShapes(theF1, theF2, TopAbs_EDGE, aShared);
+  for (const TopoDS_Shape& aS : aShared)
+  {
+    if (aS.IsSame(theE) || !theAnalyse.HasAncestor(aS)
+        || theAnalyse.Ancestors(aS).Extent() != 2)
+    {
+      continue;
+    }
+    const NCollection_List<BRepOffset_Interval>& aL = theAnalyse.Type(TopoDS::Edge(aS));
+    if (!aL.IsEmpty() && aL.First().Type() == aType)
+    {
+      aLE.Append(aS);
+    }
+  }
+  return aLE;
+}
+
 //=================================================================================================
 
 void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*SetOfFaces*/,
@@ -300,7 +331,8 @@ void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*
         F2                        = TopoDS::Face(InitOffsetFace.Image(InitF2).First());
         if (!IsDone(F1, F2))
         {
-          BRepOffset_Tool::Inter3D(F1, F2, LInt1, LInt2, mySide, E, InitF1, InitF2);
+          const NCollection_List<TopoDS_Shape> aLE = SharedEdges(E, InitF1, InitF2, Analyse);
+          BRepOffset_Tool::Inter3D(F1, F2, LInt1, LInt2, mySide, aLE, InitF1, InitF2);
           Store(F1, F2, LInt1, LInt2);
         }
       }

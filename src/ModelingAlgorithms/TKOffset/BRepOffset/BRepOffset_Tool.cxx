@@ -1438,6 +1438,22 @@ static TopoDS_Edge AssembleEdge(const BOPDS_PDS&                          pDS,
 
 //=================================================================================================
 
+// Adds to <theL1> and <theL2> the section edges found by <aPF> between <F1> and <F2> that
+// replace <RefEdge>, or all of them if it is null, but for those in <theUsed>, which other
+// reference edges took before.
+static void AddSections(BOPAlgo_PaveFiller&             aPF,
+                        const TopoDS_Face&              F1,
+                        const TopoDS_Face&              F2,
+                        NCollection_List<TopoDS_Shape>& theL1,
+                        NCollection_List<TopoDS_Shape>& theL2,
+                        const TopAbs_State              Side,
+                        const TopoDS_Edge&              RefEdge,
+                        const TopoDS_Face&              theRefFace1,
+                        const TopoDS_Face&              theRefFace2,
+                        NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theUsed);
+
+//=================================================================================================
+
 void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
                               const TopoDS_Face&              F2,
                               NCollection_List<TopoDS_Shape>& L1,
@@ -1446,6 +1462,25 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
                               const TopoDS_Edge&              RefEdge,
                               const TopoDS_Face&              theRefFace1,
                               const TopoDS_Face&              theRefFace2)
+{
+  NCollection_List<TopoDS_Shape> aRefEdges;
+  if (!RefEdge.IsNull())
+  {
+    aRefEdges.Append(RefEdge);
+  }
+  Inter3D(F1, F2, L1, L2, Side, aRefEdges, theRefFace1, theRefFace2);
+}
+
+//=================================================================================================
+
+void BRepOffset_Tool::Inter3D(const TopoDS_Face&                    F1,
+                              const TopoDS_Face&                    F2,
+                              NCollection_List<TopoDS_Shape>&       L1,
+                              NCollection_List<TopoDS_Shape>&       L2,
+                              const TopAbs_State                    Side,
+                              const NCollection_List<TopoDS_Shape>& theRefEdges,
+                              const TopoDS_Face&                    theRefFace1,
+                              const TopoDS_Face&                    theRefFace2)
 {
 
   // Check if the faces are planar and not trimmed - in this case
@@ -1480,6 +1515,43 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
   //
   aPF.Perform();
 
+  L1.Clear();
+  L2.Clear();
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aUsed;
+  if (theRefEdges.IsEmpty())
+  {
+    AddSections(aPF, F1, F2, L1, L2, Side, TopoDS_Edge(), theRefFace1, theRefFace2, aUsed);
+  }
+  // The faces can meet along several edges, as a half cylinder lying on a plane does along two
+  // lines: each of them has its own section.
+  for (const TopoDS_Shape& aRefEdge : theRefEdges)
+  {
+    AddSections(aPF,
+                F1,
+                F2,
+                L1,
+                L2,
+                Side,
+                TopoDS::Edge(aRefEdge),
+                theRefFace1,
+                theRefFace2,
+                aUsed);
+  }
+}
+
+//=================================================================================================
+
+static void AddSections(BOPAlgo_PaveFiller&             aPF,
+                        const TopoDS_Face&              F1,
+                        const TopoDS_Face&              F2,
+                        NCollection_List<TopoDS_Shape>& theL1,
+                        NCollection_List<TopoDS_Shape>& theL2,
+                        const TopAbs_State              Side,
+                        const TopoDS_Edge&              RefEdge,
+                        const TopoDS_Face&              theRefFace1,
+                        const TopoDS_Face&              theRefFace2,
+                        NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theUsed)
+{
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> TrueEdges;
   if (!RefEdge.IsNull())
   {
@@ -1494,10 +1566,9 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
   int                                       aNb  = aFFs.Length();
   int                                       i = 0, j = 0, k;
   // Store Result
-  L1.Clear();
-  L2.Clear();
-  TopAbs_Orientation O1, O2;
-  BRep_Builder       BB;
+  NCollection_List<TopoDS_Shape> L1, L2;
+  TopAbs_Orientation             O1, O2;
+  BRep_Builder                   BB;
   //
   const occ::handle<IntTools_Context>& aContext = aPF.Context();
   //
@@ -1577,7 +1648,7 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
           BB.UpdateEdge(anEdge, aC2d, F2, aTolEdge);
         }
 
-        OrientSection(anEdge, F1, F2, O1, O2);
+        BRepOffset_Tool::OrientSection(anEdge, F1, F2, O1, O2);
         if (Side == TopAbs_OUT)
         {
           O1 = TopAbs::Reverse(O1);
@@ -1700,6 +1771,23 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
       } // if closed
     } // if (!aV1.IsSame(aV2))
   } // if (L1.Extent() > 1 && (!isEl1 || !isEl2) && !theRefFace1.IsNull())
+
+  // Leave out what another reference edge took
+  NCollection_List<TopoDS_Shape>::Iterator anIt1(L1), anIt2(L2);
+  while (anIt1.More())
+  {
+    if (theUsed.Add(anIt1.Value()))
+    {
+      anIt1.Next();
+      anIt2.Next();
+    }
+    else
+    {
+      TrueEdges.RemoveKey(anIt1.Value());
+      L1.Remove(anIt1);
+      L2.Remove(anIt2);
+    }
+  }
 
   if (L1.Extent() > 1 && (!isEl1 || !isEl2))
   {
@@ -1916,7 +2004,7 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
 #endif
         }
 
-        OrientSection(anEdge, F1, F2, O1, O2);
+        BRepOffset_Tool::OrientSection(anEdge, F1, F2, O1, O2);
         if (Side == TopAbs_OUT)
         {
           O1 = TopAbs::Reverse(O1);
@@ -1938,6 +2026,9 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
       BRepLib::SameParameter(anEdge, aSameParTol, true);
     }
   }
+
+  theL1.Append(L1);
+  theL2.Append(L2);
 }
 
 //=================================================================================================
