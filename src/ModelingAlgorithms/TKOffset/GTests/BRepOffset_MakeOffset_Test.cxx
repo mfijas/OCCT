@@ -1106,3 +1106,84 @@ TEST(BRepOffset_MakeOffsetTest, HalfCylinderAcrossRailOntoPlane)
   // Measured on the result, whose faces and inside were checked by their distance to the solid
   EXPECT_NEAR(OffsetVolume(aSolid.Current(), 0.1), 1511.8639, 1.e-3);
 }
+
+//=================================================================================================
+// A boss on the side of a box that sticks out past the side's edge: its side and the front of the
+// box touch in vertices only, and the offset puts an edge between them there.
+//=================================================================================================
+
+static double ShellVolume(const TopoDS_Shape& theBoss, const double theOffset)
+{
+  BRepAlgoAPI_Fuse aFuse(BRepPrimAPI_MakeBox(47.5, 45., 30.).Shape(), theBoss);
+  aFuse.SimplifyResult();
+  TopExp_Explorer aSolid(aFuse.Shape(), TopAbs_SOLID);
+  if (!aSolid.More())
+  {
+    return 0.;
+  }
+  NCollection_List<TopoDS_Shape> aBottom;
+  for (TopExp_Explorer aFace(aSolid.Current(), TopAbs_FACE); aFace.More(); aFace.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(aFace.Current(), aProps);
+    if (std::abs(aProps.CentreOfMass().Z()) < 1.e-9)
+    {
+      aBottom.Append(aFace.Current());
+    }
+  }
+  EXPECT_EQ(aBottom.Extent(), 1);
+
+  BRepOffsetAPI_MakeThickSolid aShell;
+  aShell.MakeThickSolidByJoin(aSolid.Current(),
+                              aBottom,
+                              theOffset,
+                              1.e-6,
+                              BRepOffset_Skin,
+                              false,
+                              false,
+                              GeomAbs_Intersection);
+  if (!aShell.IsDone())
+  {
+    return 0.;
+  }
+  EXPECT_TRUE(BRepCheck_Analyzer(aShell.Shape()).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aShell.Shape(), aProps, 1.e-7);
+  return std::abs(aProps.Mass());
+}
+
+TEST(BRepOffset_MakeOffsetTest, ThickSolid_CylinderPastEdgeOfSide)
+{
+  // The part of a disc further than theH from its centre
+  const auto aSegment = [](const double theR, const double theH) {
+    return theR * theR * std::acos(theH / theR) - theH * std::sqrt(theR * theR - theH * theH);
+  };
+  const double aSolid = 47.5 * 45. * 30. + M_PI * 7.5 * 7.5 * 30.;
+  for (const double aY : {-2., 0., 2.})
+  {
+    const TopoDS_Shape aBoss =
+      BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(47.5, aY, 10.), gp::DX(), gp::DY()), 7.5, 30.).Shape();
+
+    // The cavity of the cylinder opens into the box's behind the front wall, and before it has a
+    // wall at each end.
+    const double anOpen   = aSegment(6.5, 1. - aY);
+    const double anInside = 45.5 * 43. * 29. + anOpen * 30. + (M_PI * 6.5 * 6.5 - anOpen) * 28.;
+    EXPECT_NEAR(ShellVolume(aBoss, -1.), aSolid - anInside, 1.e-3) << "inward, axis at " << aY;
+
+    const double aBehind   = aSegment(8.5, -1. - aY);
+    const double anOutside = 49.5 * 47. * 31. + aBehind * 30. + (M_PI * 8.5 * 8.5 - aBehind) * 32.;
+    EXPECT_NEAR(ShellVolume(aBoss, 1.), anOutside - aSolid, 1.e-3) << "outward, axis at " << aY;
+  }
+}
+
+TEST(BRepOffset_MakeOffsetTest, ThickSolid_BoxPastEdgeOfSide)
+{
+  for (const double aY : {-2., 0., 2.})
+  {
+    const TopoDS_Shape aBoss =
+      BRepPrimAPI_MakeBox(gp_Pnt(47.5, aY - 7.5, 2.5), 30., 15., 15.).Shape();
+    const double anInside = 45.5 * 43. * 29. + 13. * ((aY + 5.5) * 30. + (7.5 - aY) * 28.);
+    EXPECT_NEAR(ShellVolume(aBoss, -1.), 47.5 * 45. * 30. + 15. * 15. * 30. - anInside, 1.e-3)
+      << "axis at " << aY;
+  }
+}

@@ -475,6 +475,37 @@ void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*
 
 //=================================================================================================
 
+//! Returns true if four sharp edges and four faces meet in <theV>, so that the offset may
+//! replace it by an edge between the offsets of two faces that touch in the vertex only.
+static bool IsVertexOfFourFaces(const TopoDS_Shape&                   theV,
+                                const NCollection_List<TopoDS_Shape>& theLF,
+                                const BRepOffset_Analyse&             theAnalyse)
+{
+  if (theLF.Extent() != 4)
+  {
+    return false;
+  }
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aME;
+  for (NCollection_List<TopoDS_Shape>::Iterator itE(theAnalyse.Ancestors(theV)); itE.More();
+       itE.Next())
+  {
+    const TopoDS_Edge& aE = TopoDS::Edge(itE.Value());
+    if (!aME.Add(aE))
+    {
+      continue;
+    }
+    const NCollection_List<BRepOffset_Interval>& aLI = theAnalyse.Type(aE);
+    if (theAnalyse.Ancestors(aE).Extent() != 2 || aLI.Extent() != 1
+        || (aLI.First().Type() != ChFiDS_Convex && aLI.First().Type() != ChFiDS_Concave))
+    {
+      return false;
+    }
+  }
+  return aME.Extent() == 4;
+}
+
+//=================================================================================================
+
 void BRepOffset_Inter3d::ConnexIntByInt(
   const TopoDS_Shape&                                                                  SI,
   const NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>& MapSF,
@@ -496,9 +527,9 @@ void BRepOffset_Inter3d::ConnexIntByInt(
   TopExp::MapShapes(SI, TopAbs_EDGE, VEmap);
   // Take the vertices for treatment
   Message_ProgressScope aPSOuter(theRange, nullptr, 10);
+  aNb = VEmap.Extent();
   if (bIsPlanar)
   {
-    aNb = VEmap.Extent();
     for (i = 1; i <= aNb; ++i)
     {
       const TopoDS_Edge& aE    = TopoDS::Edge(VEmap(i));
@@ -508,10 +539,12 @@ void BRepOffset_Inter3d::ConnexIntByInt(
         TopExp::MapShapes(aFGen, TopAbs_EDGE, VEmap);
       }
     }
+  }
 
-    // Add vertices for treatment
-    TopExp::MapShapes(SI, TopAbs_VERTEX, VEmap);
-
+  // Add vertices for treatment
+  TopExp::MapShapes(SI, TopAbs_VERTEX, VEmap);
+  if (bIsPlanar)
+  {
     for (NCollection_List<TopoDS_Shape>::Iterator itNF(Analyse.NewFaces()); itNF.More();
          itNF.Next())
     {
@@ -524,7 +557,6 @@ void BRepOffset_Inter3d::ConnexIntByInt(
   NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
     aDMIntE;
   //
-  if (bIsPlanar)
   {
     // Find internal edges in the faces to skip them while preparing faces
     // for intersection through vertices
@@ -583,7 +615,7 @@ void BRepOffset_Inter3d::ConnexIntByInt(
         }
       }
 
-      if (aLF.Extent() < 2)
+      if (aLF.Extent() < 2 || (!bIsPlanar && !IsVertexOfFourFaces(aS, aLF, Analyse)))
       {
         continue;
       }

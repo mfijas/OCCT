@@ -308,6 +308,246 @@ static BRepOffset_Error checkSinglePoint(const double                           
                                          const occ::handle<Geom_Surface>&        theSurf,
                                          const NCollection_DynamicArray<gp_Pnt>& theBadPoints);
 
+//! Finds the edges of the offset face <theFO> built for <theE>, an edge or a vertex of the face
+//! that <theOF> offsets.
+static void OffsetEdgesOf(
+  const TopoDS_Shape&                                                                  theE,
+  const BRepOffset_Offset&                                                             theOF,
+  const TopoDS_Shape&                                                                  theFO,
+  const NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>&      theMES,
+  const NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>&      theBuild,
+  const occ::handle<BRepAlgo_AsDes>&                                                   theAsDes,
+  NCollection_List<TopoDS_Shape>&                                                      theLE)
+{
+  TopoDS_Shape aImage;
+  if (theBuild.IsBound(theE))
+  {
+    aImage = theBuild(theE);
+  }
+  else
+  {
+    aImage = theOF.Generated(theE);
+    if (theMES.IsBound(aImage))
+    {
+      aImage = theMES(aImage);
+    }
+  }
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aMImage;
+  for (TopExp_Explorer aExp(aImage, TopAbs_EDGE); aExp.More(); aExp.Next())
+  {
+    aMImage.Add(aExp.Current());
+  }
+  for (NCollection_List<TopoDS_Shape>::Iterator it(theAsDes->Descendant(theFO)); it.More();
+       it.Next())
+  {
+    if (aMImage.Contains(it.Value()))
+    {
+      theLE.Append(it.Value());
+    }
+  }
+}
+
+//! Finds the vertex shared by two edges, the closest one to <theP>.
+static TopoDS_Vertex SharedVertex(const TopoDS_Shape&                theE1,
+                                  const TopoDS_Shape&                theE2,
+                                  const gp_Pnt&                      theP,
+                                  const occ::handle<BRepAlgo_AsDes>& theAsDes)
+{
+  TopoDS_Vertex aRes;
+  double        aDMin = RealLast();
+  for (NCollection_List<TopoDS_Shape>::Iterator it1(theAsDes->Descendant(theE1)); it1.More();
+       it1.Next())
+  {
+    for (NCollection_List<TopoDS_Shape>::Iterator it2(theAsDes->Descendant(theE2)); it2.More();
+         it2.Next())
+    {
+      if (it1.Value().IsSame(it2.Value()))
+      {
+        const double aD = BRep_Tool::Pnt(TopoDS::Vertex(it1.Value())).SquareDistance(theP);
+        if (aD < aDMin)
+        {
+          aDMin = aD;
+          aRes  = TopoDS::Vertex(it1.Value());
+        }
+      }
+    }
+  }
+  return aRes;
+}
+
+//! Gives the vertex the orientation <theOr> on the edge.
+static void OrientVertexOnEdge(const TopoDS_Shape&                theE,
+                               const TopoDS_Shape&                theV,
+                               const TopAbs_Orientation           theOr,
+                               const occ::handle<BRepAlgo_AsDes>& theAsDes)
+{
+  for (NCollection_List<TopoDS_Shape>::Iterator it(theAsDes->ChangeDescendant(theE)); it.More();
+       it.Next())
+  {
+    if (it.Value().IsSame(theV))
+    {
+      it.ChangeValue().Orientation(theOr);
+    }
+  }
+}
+
+//! Returns the direction of the oriented edge in its vertex.
+static bool DirectionInVertex(const TopoDS_Shape& theE, const TopoDS_Vertex& theV, gp_Vec& theDir)
+{
+  const TopoDS_Edge& aE = TopoDS::Edge(theE);
+  double             aT;
+  if (BRep_Tool::Degenerated(aE)
+      || !BRep_Tool::Parameter(TopoDS::Vertex(theV.Oriented(TopAbs_INTERNAL)), aE, aT))
+  {
+    return false;
+  }
+  gp_Pnt aP;
+  BRepAdaptor_Curve(aE).D1(aT, aP, theDir);
+  if (theDir.SquareMagnitude() < gp::Resolution())
+  {
+    return false;
+  }
+  if (aE.Orientation() == TopAbs_REVERSED)
+  {
+    theDir.Reverse();
+  }
+  return true;
+}
+
+//! The offset may replace a vertex, in which two faces touch without a shared edge, by an edge
+//! between the offsets of these faces. In each of them it joins the offsets of the two edges
+//! which meet in the vertex: orients it, and the vertices it ends in, the way the contour of
+//! the initial face passes the vertex. The intersection doesn't know this way, as it depends on
+//! which of the other faces in the vertex goes further.
+static void OrientEdgesFromVertices(
+  const NCollection_List<TopoDS_Shape>&                                                theLF,
+  const NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>& theMapSF,
+  const NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>&      theMES,
+  const NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>&      theBuild,
+  const occ::handle<BRepAlgo_AsDes>&                                                   theAsDes)
+{
+  for (NCollection_List<TopoDS_Shape>::Iterator itF(theLF); itF.More(); itF.Next())
+  {
+    const TopoDS_Shape       aF  = itF.Value().Oriented(TopAbs_FORWARD);
+    const BRepOffset_Offset& aOF = theMapSF(itF.Value());
+    TopoDS_Shape             aFO = aOF.Face();
+    if (theMES.IsBound(aFO))
+    {
+      aFO = theMES(aFO);
+    }
+    //
+    NCollection_IndexedDataMap<TopoDS_Shape,
+                               NCollection_List<TopoDS_Shape>,
+                               TopTools_ShapeMapHasher>
+      aDMVE;
+    TopExp::MapShapesAndAncestors(aF, TopAbs_VERTEX, TopAbs_EDGE, aDMVE);
+    for (int i = 1; i <= aDMVE.Extent(); ++i)
+    {
+      const TopoDS_Vertex& aV = TopoDS::Vertex(aDMVE.FindKey(i));
+      if (!theBuild.IsBound(aV) || aDMVE(i).Extent() != 2)
+      {
+        continue;
+      }
+      // the edge of the contour that ends in the vertex, and the one that starts there
+      TopoDS_Shape aEIn, aEOut;
+      for (NCollection_List<TopoDS_Shape>::Iterator itE(aDMVE(i)); itE.More(); itE.Next())
+      {
+        TopoDS_Vertex aV1, aV2;
+        TopExp::Vertices(TopoDS::Edge(itE.Value()), aV1, aV2, true);
+        if (aV1.IsSame(aV2))
+        {
+          continue;
+        }
+        (aV2.IsSame(aV) ? aEIn : aEOut) = itE.Value();
+      }
+      if (aEIn.IsNull() || aEOut.IsNull())
+      {
+        continue;
+      }
+      NCollection_List<TopoDS_Shape> aLIn, aLOut, aLNew;
+      OffsetEdgesOf(aEIn, aOF, aFO, theMES, theBuild, theAsDes, aLIn);
+      OffsetEdgesOf(aEOut, aOF, aFO, theMES, theBuild, theAsDes, aLOut);
+      OffsetEdgesOf(aV, aOF, aFO, theMES, theBuild, theAsDes, aLNew);
+      //
+      // the edge that joins the two closest to the vertex
+      const gp_Pnt  aP    = BRep_Tool::Pnt(aV);
+      double        aDMin = RealLast();
+      TopoDS_Shape  aNew, aIn, aOut;
+      TopoDS_Vertex aVIn, aVOut;
+      for (NCollection_List<TopoDS_Shape>::Iterator itN(aLNew); itN.More(); itN.Next())
+      {
+        for (NCollection_List<TopoDS_Shape>::Iterator it1(aLIn); it1.More(); it1.Next())
+        {
+          const TopoDS_Vertex aVx1 = SharedVertex(itN.Value(), it1.Value(), aP, theAsDes);
+          if (aVx1.IsNull() || itN.Value().IsSame(it1.Value()))
+          {
+            continue;
+          }
+          for (NCollection_List<TopoDS_Shape>::Iterator it2(aLOut); it2.More(); it2.Next())
+          {
+            const TopoDS_Vertex aVx2 = SharedVertex(itN.Value(), it2.Value(), aP, theAsDes);
+            if (aVx2.IsNull() || itN.Value().IsSame(it2.Value()) || aVx1.IsSame(aVx2)
+                || it1.Value().IsSame(it2.Value()))
+            {
+              continue;
+            }
+            const double aD =
+              BRep_Tool::Pnt(aVx1).Distance(aP) + BRep_Tool::Pnt(aVx2).Distance(aP);
+            if (aD < aDMin)
+            {
+              aDMin = aD;
+              aNew  = itN.Value();
+              aIn   = it1.Value();
+              aOut  = it2.Value();
+              aVIn  = aVx1;
+              aVOut = aVx2;
+            }
+          }
+        }
+      }
+      if (aNew.IsNull() || BRep_Tool::IsClosed(TopoDS::Edge(aNew)))
+      {
+        continue;
+      }
+      // the contour of the offset face may go the other way than the one of the initial face
+      gp_Vec aD1, aD2;
+      if (!DirectionInVertex(aEIn, aV, aD1) || !DirectionInVertex(aIn, aVIn, aD2))
+      {
+        continue;
+      }
+      if (aD1.Dot(aD2) < 0.)
+      {
+        std::swap(aIn, aOut);
+        std::swap(aVIn, aVOut);
+      }
+      double aT1, aT2;
+      if (!BRep_Tool::Parameter(TopoDS::Vertex(aVIn.Oriented(TopAbs_INTERNAL)),
+                                TopoDS::Edge(aNew),
+                                aT1)
+          || !BRep_Tool::Parameter(TopoDS::Vertex(aVOut.Oriented(TopAbs_INTERNAL)),
+                                   TopoDS::Edge(aNew),
+                                   aT2))
+      {
+        continue;
+      }
+      const bool isForward = aT1 < aT2;
+      for (NCollection_List<TopoDS_Shape>::Iterator itE(theAsDes->ChangeDescendant(aFO));
+           itE.More();
+           itE.Next())
+      {
+        if (itE.Value().IsSame(aNew))
+        {
+          itE.ChangeValue().Orientation(isForward ? TopAbs_FORWARD : TopAbs_REVERSED);
+        }
+      }
+      OrientVertexOnEdge(aNew, aVIn, isForward ? TopAbs_FORWARD : TopAbs_REVERSED, theAsDes);
+      OrientVertexOnEdge(aNew, aVOut, isForward ? TopAbs_REVERSED : TopAbs_FORWARD, theAsDes);
+      OrientVertexOnEdge(aIn, aVIn, TopAbs::Reverse(aIn.Orientation()), theAsDes);
+      OrientVertexOnEdge(aOut, aVOut, aOut.Orientation(), theAsDes);
+    }
+  }
+}
+
 //---------------------------------------------------------------------
 static void UpdateTolerance(
   TopoDS_Shape&                                                        theShape,
@@ -1497,6 +1737,12 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
   }
   //
   BRepOffset_Inter2d::FuseVertices(aDMVV, AsDes, myImageVV);
+  // The mode excluded here makes its faces from splits (BuildSplitsOfExtendedFaces below), not
+  // from the contours the orientation is for.
+  if (!((myJoin == GeomAbs_Intersection) && myInter && myIsPlanar))
+  {
+    OrientEdgesFromVertices(aLFaces, MapSF, MES, Build, AsDes);
+  }
   //-------------------------------
   // Unwinding of extended Faces.
   //-------------------------------
