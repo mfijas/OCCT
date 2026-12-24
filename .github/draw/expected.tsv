@@ -7303,7 +7303,7 @@ bugs modalg_7 bug25023	OK
 bugs modalg_7 bug25082_1	SKIPPED (data file is missing)
 bugs modalg_7 bug25082_2	SKIPPED (data file is missing)
 bugs modalg_7 bug25104	OK
-bugs modalg_7 bug25206	BAD (known problem)
+bugs modalg_7 bug25206	IMPROVEMENT (expected problem TODO no. 1 is not detected)
 bugs modalg_7 bug25309	SKIPPED (data file is missing)
 bugs modalg_7 bug25385	SKIPPED (data file is missing)
 bugs modalg_7 bug25395_1	SKIPPED (data file is missing)
@@ -7890,6 +7890,7 @@ bugs modalg_8 bug_gh466	SKIPPED (data file is missing)
 bugs modalg_8 bug_gh469	SKIPPED (data file is missing)
 bugs modalg_8 bug_gh501	BAD (known problem)
 bugs modalg_8 bug_gh544	SKIPPED (data file is missing)
+bugs modalg_8 bug_gprops_elliptic_prism	OK
 bugs moddata_1 buc60637	OK
 bugs moddata_1 buc60652_1	OK
 bugs moddata_1 buc60652_2	OK
@@ -9058,7 +9059,7 @@ caf xlink B5	OK
 caf xlink C1	OK
 caf xlink D1	OK
 caf xlink D2	OK
-chamfer dist_angle A1	BAD (known problem)
+chamfer dist_angle A1	IMPROVEMENT (expected problem TODO no. 1 is not detected)
 chamfer dist_angle A2	OK
 chamfer dist_angle A3	OK
 chamfer dist_angle A4	SKIPPED (data file is missing)
@@ -14493,6 +14494,7 @@ lowalgos extcc bug29858_03	OK
 lowalgos extcc bug29858_04	OK
 lowalgos extcc bug32796	SKIPPED (data file is missing)
 lowalgos extcc bug32882	SKIPPED (data file is missing)
+lowalgos extcc bug_parallel_circles_off_axis	OK
 lowalgos extcs bug29426_1	OK
 lowalgos extcs bug29426_2	OK
 lowalgos extcs bug32225	SKIPPED (data file is missing)
