@@ -1,0 +1,174 @@
+# Builds OpenCascade natively and runs its own tests on it, all the GTests and all the DRAW tests but the display
+# groups: the full check of a kernel fix before it goes into shkeetz's wasm.
+#
+# A push to a branch below starts it:
+#   shkeetz-8.0.1   OpenCascade 8.0.1 with our fixes
+#   baseline-8.0.1  plain 8.0.1 with these CI files alone, for the results before any fix
+#
+# The DRAW results are compared, case by case, with .github/draw/expected.tsv, and a case that differs fails the job.
+# If the change is meant, commit results.tsv from the draw-results artifact as the new expected.tsv.
+name: shkeetz-tests
+
+on:
+  push:
+    branches: ['shkeetz-8.0.1', 'baseline-8.0.1']
+
+permissions:
+  contents: read
+
+env:
+  # What DRAWEXE and the GTests load, and what the build needs on top
+  RUN_PACKAGES: tcl tcllib tcl-thread tk libfreetype6 libfreeimage3 libgl1 libglu1-mesa libegl1 libgl1-mesa-dri xvfb
+  BUILD_PACKAGES: >-
+    clang ninja-build ccache tcl-dev tk-dev libfreetype-dev libfreeimage-dev rapidjson-dev
+    libx11-dev libgl1-mesa-dev libglu1-mesa-dev libegl1-mesa-dev
+
+# The time limits are a safety net, not a measure of how long a job should take.
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y --no-install-recommends $RUN_PACKAGES $BUILD_PACKAGES
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.ref_name }}-
+      # No precompiled headers, which ccache handles badly, and no "Production" profile: its link-time
+      # optimisation would move the compiling to the link, where ccache can't help
+      - name: Configure
+        run: |
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/build" \
+            -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++ \
+            -D CMAKE_C_COMPILER_LAUNCHER=ccache -D CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -D CMAKE_BUILD_TYPE=Release -D BUILD_OPT_PROFILE=Default -D BUILD_USE_PCH=OFF \
+            -D BUILD_LIBRARY_TYPE=Shared -D BUILD_CPP_STANDARD=C++17 \
+            -D INSTALL_DIR="$RUNNER_TEMP/install" \
+            -D USE_TK=ON -D USE_FREETYPE=ON -D USE_FREEIMAGE=ON -D USE_RAPIDJSON=ON -D USE_OPENGL=ON \
+            -D BUILD_GTEST=ON -D INSTALL_GTEST=ON
+      - name: Build
+        run: |
+          ccache --max-size 2G --zero-stats
+          cmake --build "$RUNNER_TEMP/build" --target install
+          ccache --show-stats
+      # Also after a failed or cancelled build, so that the next one goes on from there
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: always()
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
+      # A tar, as an artifact loses links and permissions
+      - name: Pack
+        run: tar -C "$RUNNER_TEMP" --exclude install/include -cf - install | zstd -T0 -q -o "$RUNNER_TEMP/install.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: install
+          path: ${{ runner.temp }}/install.tar.zst
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+
+  gtest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - &download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: install
+          path: ${{ runner.temp }}
+      - &unpack
+        name: Unpack the build, and install what it loads
+        run: |
+          tar -C "$RUNNER_TEMP" --zstd -xf "$RUNNER_TEMP/install.tar.zst"
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y --no-install-recommends $RUN_PACKAGES
+      - name: Run the GTests
+        run: |
+          cd "$RUNNER_TEMP/install/bin"
+          # env.sh reads variables that aren't set
+          set +u
+          source ./env.sh
+          status=0
+          xvfb-run -a ./OpenCascadeGTest --gtest_brief=1 --gtest_output="xml:$RUNNER_TEMP/gtest.xml" \
+            > "$RUNNER_TEMP/gtest.log" 2>&1 || status=$?
+          {
+            echo '## GTests'
+            echo '```'
+            grep -E '^\[ +(PASSED|SKIPPED|FAILED) +\]|^\[=+\]|^ *[0-9]+ (FAILED|DISABLED) TEST' "$RUNNER_TEMP/gtest.log" || true
+            echo "exit status $status"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: gtest-results
+          path: |
+            ${{ runner.temp }}/gtest.log
+            ${{ runner.temp }}/gtest.xml
+          overwrite: true
+
+  draw:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      DRAW_RESULTS: ${{ github.workspace }}/draw-results
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - *download
+      - *unpack
+      # Fonts for the few cases that make a shape or a picture of a text
+      - name: Get the test data and fonts
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/data.tar.xz" \
+            https://github.com/Open-Cascade-SAS/OCCT/releases/download/V7_9_0_beta1/opencascade-dataset-7.9.0.tar.xz
+          echo "a92ed91c3271c299287c1c404bb9454d463251094bfc848acc44aee60e6a026c  $RUNNER_TEMP/data.tar.xz" | sha256sum -c
+          tar -C data -xf "$RUNNER_TEMP/data.tar.xz"
+          sudo apt-get install -y --no-install-recommends \
+            fonts-noto-cjk fonts-liberation fonts-ubuntu fonts-ipafont-gothic fonts-ipafont-mincho fonts-unfonts-core
+      - name: Run the DRAW tests
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+          CSF_TestScriptsPath: ${{ github.workspace }}/tests
+          CSF_TestDataPath: ${{ github.workspace }}/data
+        run: |
+          cd "$RUNNER_TEMP/install/bin"
+          # env.sh reads variables that aren't set
+          set +u
+          source ./env.sh
+          # testgrid starts a DRAWEXE for each case by its name
+          export PATH="$PWD:$PATH"
+          xvfb-run -a -s '-screen 0 1920x1080x24' DRAWEXE -f "$GITHUB_WORKSPACE/.github/draw/run.tcl" \
+            > "$RUNNER_TEMP/draw.log" 2>&1 || { tail -50 "$RUNNER_TEMP/draw.log"; exit 1; }
+          tail -5 "$RUNNER_TEMP/draw.log"
+          # Without Tcl's Thread package testgrid runs one case at a time, for hours
+          ! grep 'running in sequential mode' "$RUNNER_TEMP/draw.log"
+      - name: Compare with the expected results
+        run: |
+          status=0
+          python3 .github/draw/compare.py "$DRAW_RESULTS/tests.log" .github/draw/expected.tsv \
+            .github/draw/flaky.txt "$DRAW_RESULTS/results.tsv" > "$RUNNER_TEMP/summary.md" || status=$?
+          # GitHub takes a summary of 1 MB at most
+          head -c 900000 "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          head -200 "$RUNNER_TEMP/summary.md"
+          exit "$status"
+      # Each case's log, but not its pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: draw-results-${{ github.run_attempt }}
+          path: |
+            ${{ env.DRAW_RESULTS }}/**/*.log
+            ${{ env.DRAW_RESULTS }}/results.tsv
+            ${{ runner.temp }}/draw.log
+          retention-days: 90
