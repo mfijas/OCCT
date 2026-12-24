@@ -1,0 +1,2 @@
+# DRAW cases whose result changes by chance, one per line as "group grid case": compare.py reports them without failing.
+offset compshape A3  # flips between OK and BAD with the memory layout, on plain 8.0.1 too
