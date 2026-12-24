@@ -537,3 +537,63 @@ TEST_F(BOPAlgo_PaveFillerTest, RoundsTouchingAtBorderOfFaces)
     EXPECT_NEAR(aVolume(aFused) + aCommon, aVolume(aDisc) + aVolume(aBar), 1.0e-2);
   }
 }
+
+// A small round hole across the edge where a flat wall runs into a large arc at a tangent, the
+// arc's side a B-spline extruded far. The hole and the wall meet in a curve round the hole that
+// nearly touches the edge. The walk along it took a point for passed by a sum that added an angle
+// of the hole to a length of the wall, so it stopped early and lost the rest of the curve: the cut
+// removed nothing, or up to 20 mm3 too much, and was valid.
+TEST_F(BOPAlgo_PaveFillerTest, HoleAcrossTangentEdgeOfSplineWall)
+{
+  const double aBend = 200.0, aRadius = 0.3, aLength = 300.0, aDepth = 2.0;
+  const double aTop = 20.0, anY = std::sqrt(aBend * aBend - aTop * aTop) - aBend;
+
+  const gp_Pnt aPnts[5] = {gp_Pnt(0.0, 0.0, 0.0),
+                           gp_Pnt(0.0, 0.0, 20.0),
+                           gp_Pnt(0.0, anY, 20.0 + aTop),
+                           gp_Pnt(0.0, -20.0, 20.0 + aTop),
+                           gp_Pnt(0.0, -20.0, 0.0)};
+
+  const occ::handle<Geom_Circle> aCircle =
+    new Geom_Circle(gp_Ax2(gp_Pnt(0.0, -aBend, 20.0), gp::DX(), gp::DY()), aBend);
+  const occ::handle<Geom_Curve> anArc =
+    GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(aCircle, 0.0, std::asin(aTop / aBend)));
+
+  BRepBuilderAPI_MakeWire aWire;
+  aWire.Add(BRepBuilderAPI_MakeEdge(aPnts[0], aPnts[1]).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(anArc).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(aPnts[2], aPnts[3]).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(aPnts[3], aPnts[4]).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(aPnts[4], aPnts[0]).Edge());
+  const TopoDS_Face  aSection = BRepBuilderAPI_MakeFace(aWire.Wire()).Face();
+  const TopoDS_Shape aWall    = BRepPrimAPI_MakePrism(aSection, gp_Vec(aLength, 0.0, 0.0)).Shape();
+
+  const auto aVolume = [](const TopoDS_Shape& theShape) {
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(theShape, aProps, 1.0e-7);
+    return aProps.Mass();
+  };
+  const double aWhole = aVolume(aWall);
+
+  // How far the hole reaches below the edge
+  for (const double aDip : {0.0075, 0.0375, 0.0675, 0.0975, 0.1275, 0.1575, 0.1875, 0.3})
+  {
+    const double       aZ = 20.0 + aRadius - aDip;
+    const gp_Ax2       anAxes(gp_Pnt(0.5 * aLength, -aDepth, aZ), gp::DY(), gp::DZ());
+    const TopoDS_Shape aHole = BRepPrimAPI_MakeCylinder(anAxes, aRadius, 20.0).Shape();
+    const TopoDS_Shape aCut  = BRepAlgoAPI_Cut(aWall, aHole).Shape();
+
+    // The hole's chords by height, as deep as the wall or the arc leaves
+    double    aTaken = 0.0;
+    const int aNb    = 2000;
+    for (int i = 0; i < aNb; ++i)
+    {
+      const double anAngle = M_PI * (i + 0.5) / aNb;
+      const double aHeight = std::max(aZ - 20.0 - aRadius * std::cos(anAngle), 0.0);
+      const double aFall   = aBend - std::sqrt(aBend * aBend - aHeight * aHeight);
+      aTaken += 2.0 * std::pow(aRadius * std::sin(anAngle), 2) * M_PI / aNb * (aDepth - aFall);
+    }
+    EXPECT_TRUE(BRepCheck_Analyzer(aCut).IsValid()) << "dip " << aDip;
+    EXPECT_NEAR(aWhole - aVolume(aCut), aTaken, 1.0e-3) << "dip " << aDip;
+  }
+}

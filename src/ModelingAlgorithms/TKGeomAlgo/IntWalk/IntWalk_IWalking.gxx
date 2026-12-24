@@ -616,6 +616,9 @@ bool IntWalk_IWalking::TestArretPassage(const NCollection_Sequence<double>& Umul
   double tolv2 = 10. * tolerance(2);
 
   bool Arrive = false;
+  // U and V may be scaled apart (an angle beside a length), so angles and distances
+  // between points are measured in units of the surface's resolution in each.
+  const double wu = 1. / (tolu * tolu), wv = 1. / (tolv * tolv);
 
   // crossing test  on point that can start a loop; mark
   // as processed if passes through an open line
@@ -714,11 +717,11 @@ bool IntWalk_IWalking::TestArretPassage(const NCollection_Sequence<double>& Umul
         {
           double UV1mUtest = UV(1) - Utest;
           double UV2mVtest = UV(2) - Vtest;
-          if (((Dup * UV1mUtest + Dvp * UV2mVtest) < 0)
+          if (((wu * Dup * UV1mUtest + wv * Dvp * UV2mVtest) < 0)
               || (std::abs(UV1mUtest) < tolu && std::abs(UV2mVtest) < tolv))
           {
             i_candidates.Append((int)i);
-            SqDist_candidates.Append(Dup * Dup + Dvp * Dvp);
+            SqDist_candidates.Append(wu * Dup * Dup + wv * Dvp * Dvp);
             /*
         Irang=i;
         Arrive = true;
@@ -735,7 +738,9 @@ bool IntWalk_IWalking::TestArretPassage(const NCollection_Sequence<double>& Umul
             }
             for (j = N + 1; j <= N + nbMultiplicities[i]; j++)
             {
-              if (((Up - Umult(j)) * (UV(1) - Umult(j)) + (Vp - Vmult(j)) * (UV(2) - Vmult(j)) < 0)
+              if ((wu * (Up - Umult(j)) * (UV(1) - Umult(j))
+                     + wv * (Vp - Vmult(j)) * (UV(2) - Vmult(j))
+                   < 0)
                   || (std::abs(UV(1) - Umult(j)) < tolu && std::abs(UV(2) - Vmult(j)) < tolv))
               {
                 Irang  = (int)i;
@@ -1199,7 +1204,8 @@ void IntWalk_IWalking::TestArretCadre(const NCollection_Sequence<double>&   Umul
   int    N;
   bool   Found = false;
 
-  Irang = 0;
+  Irang           = 0;
+  const double wu = 1. / (tolerance(1) * tolerance(1)), wv = 1. / (tolerance(2) * tolerance(2));
   for (int i = 1; i < (int)wd1.Size(); i++)
   {
     if (wd1[i].etat < 0)
@@ -1235,7 +1241,7 @@ void IntWalk_IWalking::TestArretCadre(const NCollection_Sequence<double>&   Umul
         CutVectorByTolerances(aVec1, tolerance);
         CutVectorByTolerances(aVec2, tolerance);
 
-        Scal = aVec1 * aVec2;
+        Scal = wu * aVec1.X() * aVec2.X() + wv * aVec1.Y() * aVec2.Y();
 
         // if a stop point is found: stop the line on this point.
         if (Scal < 0)
@@ -1266,7 +1272,7 @@ void IntWalk_IWalking::TestArretCadre(const NCollection_Sequence<double>&   Umul
             CutVectorByTolerances(aVec1, tolerance);
             CutVectorByTolerances(aVec2, tolerance);
 
-            Scal = aVec1 * aVec2;
+            Scal = wu * aVec1.X() * aVec2.X() + wv * aVec1.Y() * aVec2.Y();
 
             if (Scal < 0)
             {
@@ -1336,7 +1342,7 @@ void IntWalk_IWalking::TestArretCadre(const NCollection_Sequence<double>&   Umul
       CutVectorByTolerances(aVec1, tolerance);
       CutVectorByTolerances(aVec2, tolerance);
 
-      Scal = aVec1 * aVec2;
+      Scal = wu * aVec1.X() * aVec2.X() + wv * aVec1.Y() * aVec2.Y();
 
       if (Scal < 0)
       {
@@ -1362,7 +1368,7 @@ void IntWalk_IWalking::TestArretCadre(const NCollection_Sequence<double>&   Umul
           CutVectorByTolerances(aVec1, tolerance);
           CutVectorByTolerances(aVec2, tolerance);
 
-          Scal = aVec1 * aVec2;
+          Scal = wu * aVec1.X() * aVec2.X() + wv * aVec1.Y() * aVec2.Y();
 
           if (Scal < 0)
           {
@@ -1939,11 +1945,12 @@ static bool TestPassedSolutionWithNegativeState(const IntWalk_VectorOfWalkingDat
                                                 math_Vector&                   UV,
                                                 int&                           Irang)
 {
-  bool   Arrive = false;
-  double Dup, Dvp, Utest, Vtest;
-  double tolu = tolerance(1);
-  double tolv = tolerance(2);
-  int    i, j, k, N;
+  bool         Arrive = false;
+  double       Dup, Dvp, Utest, Vtest;
+  double       tolu = tolerance(1);
+  double       tolv = tolerance(2);
+  int          i, j, k, N;
+  const double wu = 1. / (tolu * tolu), wv = 1. / (tolv * tolv);
   for (i = 1; i < (int)wd.Size(); i++)
   {
     if (wd[i].etat < -11)
@@ -1958,7 +1965,7 @@ static bool TestPassedSolutionWithNegativeState(const IntWalk_VectorOfWalkingDat
       {
         double UV1mUtest = UV(1) - Utest;
         double UV2mVtest = UV(2) - Vtest;
-        if (((Dup * UV1mUtest + Dvp * UV2mVtest) < 0)
+        if (((wu * Dup * UV1mUtest + wv * Dvp * UV2mVtest) < 0)
             || (std::abs(UV1mUtest) < tolu && std::abs(UV2mVtest) < tolv))
         {
           Irang  = i;
@@ -1975,7 +1982,8 @@ static bool TestPassedSolutionWithNegativeState(const IntWalk_VectorOfWalkingDat
           }
           for (j = N + 1; j <= N + nbMultiplicities[i]; j++)
           {
-            if (((prevUp - Umult(j)) * (UV(1) - Umult(j)) + (prevVp - Vmult(j)) * (UV(2) - Vmult(j))
+            if ((wu * (prevUp - Umult(j)) * (UV(1) - Umult(j))
+                   + wv * (prevVp - Vmult(j)) * (UV(2) - Vmult(j))
                  < 0)
                 || (std::abs(UV(1) - Umult(j)) < tolu && std::abs(UV(2) - Vmult(j)) < tolv))
             {
