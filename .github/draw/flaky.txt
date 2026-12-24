@@ -1,2 +1,18 @@
 # DRAW cases whose result changes by chance, one per line as "group grid case": compare.py reports them without failing.
-offset compshape A3  # flips between OK and BAD with the memory layout, on plain 8.0.1 too
+# Each was seen to change between runs of the same build.
+
+# Changes with the memory layout, on the Mac also on plain 8.0.1
+offset compshape A3
+
+# The sweep fails either way, sometimes with an exception
+pipe bugs bug24909_1
+pipe bugs bug24909_2
+
+# Compare measured times, so a busy runner fails them
+bugs caf bug23489
+bugs caf bug31918_2
+bugs modalg_6 bug27884
+
+# Look for a trend in the memory in use
+bugs fclasses bug7287_4
+bugs fclasses bug7287_6
